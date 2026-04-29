@@ -82,3 +82,21 @@ def test_decorator_extends_start_line():
     sym = result["symbols"][0]
     # start_line should be 1 (the decorator line) when include_decorators=True
     assert sym["start_line"] == 1
+
+
+def test_extracts_module_level_constants():
+    result = extract_python(
+        (FIXTURE / "pkg" / "core.py").read_bytes(),
+        module_qualname="pkg.core",
+    )
+    by_q = {s["qualified"]: s for s in result["symbols"]}
+    assert "pkg.core.DEFAULT_LIMIT" in by_q
+    assert by_q["pkg.core.DEFAULT_LIMIT"]["kind"] == "constant"
+    assert "pkg.core.PI" in by_q
+
+
+def test_local_assignments_not_extracted():
+    src = b"def f():\n    LOCAL = 1\n    return LOCAL\n"
+    result = extract_python(src, module_qualname="m")
+    consts = [s for s in result["symbols"] if s["kind"] == "constant"]
+    assert consts == []

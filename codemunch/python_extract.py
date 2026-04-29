@@ -101,6 +101,13 @@ def _walk(src, node, scope, parent_qualified, symbols, imports):
     inside a class body (so emitted functions become methods).
     """
     for child in node.children:
+        # Module-level constants only (we only recurse into class bodies, never function bodies)
+        if parent_qualified is None and child.type == "assignment":
+            const = _try_extract_constant(src, child, scope)
+            if const is not None:
+                symbols.append(const)
+            continue
+
         target = _decorated_inner(child)
         # Use the outer (decorated) node so decorators are included in line range.
         outer = child if child.type == "decorated_definition" else target
@@ -123,6 +130,31 @@ def _walk(src, node, scope, parent_qualified, symbols, imports):
                 _walk(src, body, inner_scope,
                       parent_qualified=sym["qualified"],
                       symbols=symbols, imports=imports)
+
+
+def _try_extract_constant(src, assign_node, scope) -> Symbol | None:
+    """Detect module-level NAME = literal/call. Return constant Symbol or None."""
+    # Tree-sitter emits assignment nodes directly as children of the root node.
+    left = assign_node.child_by_field_name("left")
+    right = assign_node.child_by_field_name("right")
+    if left is None or right is None:
+        return None
+    if left.type != "identifier":
+        return None  # tuple/attribute targets not constants
+    name = left.text.decode("utf-8")
+    return {
+        "name": name,
+        "qualified": f"{scope}.{name}" if scope else name,
+        "kind": "constant",
+        "parent_id": None,
+        "parent_qualified": None,
+        "start_line": assign_node.start_point[0] + 1,
+        "end_line": assign_node.end_point[0] + 1,
+        "start_byte": assign_node.start_byte,
+        "end_byte": assign_node.end_byte,
+        "signature": None,
+        "docstring": None,
+    }
 
 
 def extract_python(source: bytes, module_qualname: str) -> dict:
