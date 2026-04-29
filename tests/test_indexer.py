@@ -58,3 +58,32 @@ def test_indexer_tolerates_syntax_errors(tmp_path):
     )
     assert cur.fetchone()[0] == 0
     conn.close()
+
+
+def test_incremental_skip_unchanged_files(tmp_path):
+    repo = tmp_path / "repo"
+    shutil.copytree(FIXTURE, repo)
+    indexer = Indexer(repo)
+    stats1 = indexer.reindex(force=False)
+    stats2 = indexer.reindex(force=False)
+    assert stats2["indexed"] == 0
+    assert stats2["skipped"] >= stats1["indexed"]
+
+
+def test_force_reindexes_all(tmp_path):
+    repo = tmp_path / "repo"
+    shutil.copytree(FIXTURE, repo)
+    indexer = Indexer(repo)
+    stats1 = indexer.reindex(force=False)
+    stats2 = indexer.reindex(force=True)
+    assert stats2["indexed"] == stats1["indexed"]
+
+
+def test_deleted_file_pruned(tmp_path):
+    repo = tmp_path / "repo"
+    shutil.copytree(FIXTURE, repo)
+    indexer = Indexer(repo)
+    indexer.reindex(force=True)
+    (repo / "pkg" / "utils.py").unlink()
+    stats = indexer.reindex(force=False)
+    assert stats["deleted"] == 1
