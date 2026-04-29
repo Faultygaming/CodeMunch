@@ -100,3 +100,28 @@ def test_local_assignments_not_extracted():
     result = extract_python(src, module_qualname="m")
     consts = [s for s in result["symbols"] if s["kind"] == "constant"]
     assert consts == []
+
+
+def test_extracts_plain_import():
+    src = b"import json\nimport os.path as path_mod\n"
+    result = extract_python(src, module_qualname="m")
+    imports = result["imports"]
+    by_module = {(i["module"], i["alias"]): i for i in imports}
+    assert ("json", None) in by_module
+    assert ("os.path", "path_mod") in by_module
+
+
+def test_extracts_from_import():
+    src = b"from foo import bar\nfrom foo import bar as baz\n"
+    result = extract_python(src, module_qualname="m")
+    imports = [(i["module"], i["symbol"], i["alias"]) for i in result["imports"]]
+    assert ("foo", "bar", None) in imports
+    assert ("foo", "bar", "baz") in imports
+
+
+def test_extracts_relative_import():
+    src = b"from . import sibling\nfrom ..pkg import x\n"
+    result = extract_python(src, module_qualname="m")
+    modules = [i["module"] for i in result["imports"]]
+    assert "." in modules
+    assert "..pkg" in modules

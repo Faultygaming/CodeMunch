@@ -101,6 +101,13 @@ def _walk(src, node, scope, parent_qualified, symbols, imports):
     inside a class body (so emitted functions become methods).
     """
     for child in node.children:
+        if child.type == "import_statement":
+            imports.extend(_extract_plain_imports(child))
+            continue
+        if child.type == "import_from_statement":
+            imports.extend(_extract_from_imports(child))
+            continue
+
         # Module-level constants only (we only recurse into class bodies, never function bodies)
         if parent_qualified is None and child.type == "assignment":
             const = _try_extract_constant(src, child, scope)
@@ -155,6 +162,69 @@ def _try_extract_constant(src, assign_node, scope) -> Symbol | None:
         "signature": None,
         "docstring": None,
     }
+
+
+def _extract_plain_imports(node) -> list[Import]:
+    """Handle 'import x' and 'import x.y as z'."""
+    out: list[Import] = []
+    line = node.start_point[0] + 1
+    for child in node.children:
+        if child.type == "dotted_name":
+            out.append({"module": child.text.decode("utf-8"),
+                        "symbol": None, "alias": None, "line": line})
+        elif child.type == "aliased_import":
+            name_n = child.child_by_field_name("name")
+            alias_n = child.child_by_field_name("alias")
+            out.append({
+                "module": name_n.text.decode("utf-8") if name_n else "",
+                "symbol": None,
+                "alias": alias_n.text.decode("utf-8") if alias_n else None,
+                "line": line,
+            })
+    return out
+
+
+def _extract_from_imports(node) -> list[Import]:
+    """Handle 'from x import y [as z]' including relative ('from . import y')."""
+    out: list[Import] = []
+    line = node.start_point[0] + 1
+    module_node = node.child_by_field_name("module_name")
+    if module_node is None:
+        return out
+    # Build module string: may be dotted_name or relative_import
+    if module_node.type == "relative_import":
+        # relative_import contains import_prefix (dots) and optionally dotted_name
+        prefix = ""
+        suffix = ""
+        for c in module_node.children:
+            if c.type == "import_prefix":
+                prefix = c.text.decode("utf-8")
+            elif c.type == "dotted_name":
+                suffix = c.text.decode("utf-8")
+        module_str = prefix + suffix
+    else:
+        module_str = module_node.text.decode("utf-8").strip()
+    seen_import = False
+    for c in node.children:
+        if c.type == "import":
+            seen_import = True
+            continue
+        if not seen_import:
+            continue
+        if c.type in ("dotted_name", "identifier"):
+            out.append({"module": module_str,
+                        "symbol": c.text.decode("utf-8"),
+                        "alias": None, "line": line})
+        elif c.type == "aliased_import":
+            name_n = c.child_by_field_name("name")
+            alias_n = c.child_by_field_name("alias")
+            out.append({
+                "module": module_str,
+                "symbol": name_n.text.decode("utf-8") if name_n else None,
+                "alias": alias_n.text.decode("utf-8") if alias_n else None,
+                "line": line,
+            })
+    return out
 
 
 def extract_python(source: bytes, module_qualname: str) -> dict:
