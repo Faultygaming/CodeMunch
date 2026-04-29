@@ -112,3 +112,38 @@ class Query:
                     "symbols": symbols, "imports": imports}
         finally:
             conn.close()
+
+    def get_repo_outline(self, max_depth: int = 4) -> dict:
+        conn = self._conn()
+        try:
+            files = [r[0] for r in conn.execute(
+                "SELECT path FROM files ORDER BY path"
+            )]
+            file_count = len(files)
+            (sym_count,) = conn.execute(
+                "SELECT count(*) FROM symbols"
+            ).fetchone()
+            tree = self._build_tree(files, max_depth)
+            return {
+                "root": str(self.root),
+                "tree": tree,
+                "file_count": file_count,
+                "symbol_count": sym_count,
+            }
+        finally:
+            conn.close()
+
+    @staticmethod
+    def _build_tree(files: list[str], max_depth: int) -> dict:
+        root: dict = {"files": [], "subdirs": {}}
+        for path in files:
+            parts = path.split("/")
+            if len(parts) > max_depth:
+                parts = parts[: max_depth - 1] + ["/".join(parts[max_depth - 1:])]
+            cursor = root
+            for p in parts[:-1]:
+                cursor = cursor["subdirs"].setdefault(
+                    p, {"files": [], "subdirs": {}}
+                )
+            cursor["files"].append(parts[-1])
+        return root

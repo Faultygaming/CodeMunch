@@ -83,3 +83,14 @@ def test_file_outline(indexed_repo):
     assert "Calculator" in names
     modules = {i["module"] for i in out["imports"]}
     assert "pkg.utils" in modules
+
+
+def test_repo_outline(indexed_repo):
+    q = Query(indexed_repo)
+    out = q.get_repo_outline(max_depth=4)
+    assert "tree" in out
+    assert out["file_count"] >= 3
+    assert out["symbol_count"] >= 5
+    tree = out["tree"]
+    assert any("pkg" in str(k) for k in tree.get("subdirs", {}).keys()) or \
+           "pkg" in str(tree)
