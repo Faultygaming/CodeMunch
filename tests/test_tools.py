@@ -94,3 +94,16 @@ def test_repo_outline(indexed_repo):
     tree = out["tree"]
     assert any("pkg" in str(k) for k in tree.get("subdirs", {}).keys()) or \
            "pkg" in str(tree)
+
+
+def test_find_references_via_imports(indexed_repo):
+    q = Query(indexed_repo)
+    refs = q.find_references("Calculator", limit=20)
+    files = {r["file"] for r in refs}
+    assert any("deep.py" in f for f in files)
+
+
+def test_find_references_substring_match(indexed_repo):
+    q = Query(indexed_repo)
+    refs = q.find_references("compute", limit=20)
+    assert len(refs) >= 1

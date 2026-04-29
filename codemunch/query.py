@@ -133,6 +133,38 @@ class Query:
         finally:
             conn.close()
 
+    def find_references(self, name: str, limit: int = 200) -> list[dict]:
+        limit = min(max(int(limit), 1), HARD_LIMIT)
+        conn = self._conn()
+        try:
+            candidate_files: set[str] = set()
+            for row in conn.execute(
+                "SELECT DISTINCT f.path "
+                "FROM imports i JOIN files f ON i.file_id = f.id "
+                "WHERE i.symbol = ? OR i.alias = ? OR i.module LIKE ?",
+                (name, name, f"%.{name}"),
+            ):
+                candidate_files.add(row[0])
+            for row in conn.execute("SELECT path FROM files"):
+                candidate_files.add(row[0])
+        finally:
+            conn.close()
+
+        out: list[dict] = []
+        for rel in sorted(candidate_files):
+            abs_path = self.root / rel
+            try:
+                text = abs_path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            for lineno, line in enumerate(text.splitlines(), start=1):
+                if name in line:
+                    out.append({"file": rel, "line": lineno,
+                                "snippet": line.strip()[:200]})
+                    if len(out) >= limit:
+                        return out
+        return out
+
     @staticmethod
     def _build_tree(files: list[str], max_depth: int) -> dict:
         root: dict = {"files": [], "subdirs": {}}
