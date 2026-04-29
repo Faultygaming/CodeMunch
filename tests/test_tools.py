@@ -1,0 +1,48 @@
+"""Tests for Query.search_symbols."""
+import shutil
+from pathlib import Path
+import pytest
+from codemunch.indexer import Indexer
+from codemunch.query import Query
+
+FIXTURE = Path(__file__).parent / "fixtures" / "sample_repo"
+
+
+@pytest.fixture
+def indexed_repo(tmp_path):
+    repo = tmp_path / "repo"
+    shutil.copytree(FIXTURE, repo)
+    Indexer(repo).reindex(force=True)
+    return repo
+
+
+def test_search_symbols_by_name(indexed_repo):
+    q = Query(indexed_repo)
+    results = q.search_symbols("compute")
+    names = [r["name"] for r in results]
+    assert "compute" in names
+
+
+def test_search_symbols_case_insensitive(indexed_repo):
+    q = Query(indexed_repo)
+    results = q.search_symbols("CALCULATOR")
+    assert any(r["name"] == "Calculator" for r in results)
+
+
+def test_search_symbols_by_kind(indexed_repo):
+    q = Query(indexed_repo)
+    results = q.search_symbols("", kind="constant", limit=20)
+    kinds = {r["kind"] for r in results}
+    assert kinds == {"constant"}
+
+
+def test_search_symbols_limit_enforced(indexed_repo):
+    q = Query(indexed_repo)
+    results = q.search_symbols("", limit=2)
+    assert len(results) <= 2
+
+
+def test_search_symbols_hard_cap_500(indexed_repo):
+    q = Query(indexed_repo)
+    results = q.search_symbols("", limit=10000)
+    assert len(results) <= 500
