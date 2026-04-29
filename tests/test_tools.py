@@ -46,3 +46,28 @@ def test_search_symbols_hard_cap_500(indexed_repo):
     q = Query(indexed_repo)
     results = q.search_symbols("", limit=10000)
     assert len(results) <= 500
+
+
+def test_get_symbol_source_returns_exact_bytes(indexed_repo):
+    q = Query(indexed_repo)
+    src = q.get_symbol_source("pkg.core.compute")
+    assert "stale" not in src or src["stale"] is False
+    assert "def compute" in src["source"]
+    assert "return x + y" in src["source"]
+    assert src["file"].endswith("core.py")
+    assert src["start_line"] >= 1
+
+
+def test_get_symbol_source_unknown_returns_none(indexed_repo):
+    q = Query(indexed_repo)
+    src = q.get_symbol_source("does.not.exist")
+    assert src is None
+
+
+def test_get_symbol_source_stale_when_file_edited(indexed_repo):
+    q = Query(indexed_repo)
+    core = indexed_repo / "pkg" / "core.py"
+    core.write_text(core.read_text() + "\n# edited\n")
+    src = q.get_symbol_source("pkg.core.compute")
+    assert src is not None
+    assert src.get("stale") is True

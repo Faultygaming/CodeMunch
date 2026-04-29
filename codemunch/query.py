@@ -1,5 +1,6 @@
 """Query layer: SQL → tool response shapes."""
 from __future__ import annotations
+import hashlib
 import sqlite3
 from pathlib import Path
 
@@ -41,5 +42,42 @@ class Query:
                 }
                 for r in conn.execute(sql, params)
             ]
+        finally:
+            conn.close()
+
+    def get_symbol_source(self, qualified_name: str,
+                          include_decorators: bool = True) -> dict | None:
+        conn = self._conn()
+        try:
+            row = conn.execute(
+                "SELECT s.start_line, s.end_line, s.start_byte, s.end_byte, "
+                "       s.signature, s.docstring, f.path, f.sha256 "
+                "FROM symbols s JOIN files f ON s.file_id = f.id "
+                "WHERE s.qualified = ? LIMIT 1",
+                (qualified_name,),
+            ).fetchone()
+            if row is None:
+                return None
+            start_line, end_line, start_byte, end_byte, sig, doc, path, sha = row
+            abs_path = self.root / path
+            try:
+                data = abs_path.read_bytes()
+            except OSError:
+                return {"file": path, "start_line": start_line,
+                        "end_line": end_line, "stale": True}
+            current_sha = hashlib.sha256(data).hexdigest()
+            if current_sha != sha:
+                return {"file": path, "start_line": start_line,
+                        "end_line": end_line, "stale": True}
+            source = data[start_byte:end_byte].decode("utf-8", errors="replace")
+            return {
+                "file": path,
+                "start_line": start_line,
+                "end_line": end_line,
+                "source": source,
+                "signature": sig,
+                "docstring": doc,
+                "stale": False,
+            }
         finally:
             conn.close()
