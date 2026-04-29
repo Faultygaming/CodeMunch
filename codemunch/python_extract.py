@@ -12,6 +12,7 @@ class Symbol(TypedDict, total=False):
     qualified: str
     kind: str
     parent_id: int | None
+    parent_qualified: str | None
     start_line: int
     end_line: int
     start_byte: int
@@ -53,6 +54,77 @@ def _signature_class(src: bytes, node) -> str:
     return _slice(src, node.start_byte, end).rstrip()[:500]
 
 
+def _name_of(node) -> str:
+    name_node = node.child_by_field_name("name")
+    return name_node.text.decode("utf-8") if name_node else "<anon>"
+
+
+def _decorated_inner(node):
+    """If node is decorated_definition, return the inner def/class; else node."""
+    if node.type == "decorated_definition":
+        for child in node.children:
+            if child.type in ("function_definition", "class_definition"):
+                return child
+    return node
+
+
+def _scope_is_class(scope: str, parent_qualified: str | None) -> bool:
+    return parent_qualified is not None and scope == parent_qualified
+
+
+def _build_symbol(src, target_node, outer_node, scope, kind) -> Symbol:
+    name = _name_of(target_node)
+    qualified = f"{scope}.{name}" if scope else name
+    if kind == "class":
+        sig = _signature_class(src, target_node)
+    else:
+        sig = _signature_function(src, target_node)
+    return {
+        "name": name,
+        "qualified": qualified,
+        "kind": kind,
+        "parent_id": None,
+        "start_line": outer_node.start_point[0] + 1,
+        "end_line": outer_node.end_point[0] + 1,
+        "start_byte": outer_node.start_byte,
+        "end_byte": outer_node.end_byte,
+        "signature": sig,
+        "docstring": None,
+    }
+
+
+def _walk(src, node, scope, parent_qualified, symbols, imports):
+    """Recurse into a 'block' or root. Emit symbols at this scope.
+
+    `scope` is the dotted-path prefix used to build qualified names of
+    symbols emitted at this level. `parent_qualified` is set when we are
+    inside a class body (so emitted functions become methods).
+    """
+    for child in node.children:
+        target = _decorated_inner(child)
+        # Use the outer (decorated) node so decorators are included in line range.
+        outer = child if child.type == "decorated_definition" else target
+
+        if target.type == "function_definition":
+            kind = "method" if _scope_is_class(scope, parent_qualified) else "function"
+            sym = _build_symbol(src, target, outer, scope, kind)
+            sym["parent_qualified"] = parent_qualified
+            symbols.append(sym)
+            # We do NOT recurse into function bodies in v1 (no nested-function symbols).
+
+        elif target.type == "class_definition":
+            sym = _build_symbol(src, target, outer, scope, "class")
+            sym["parent_qualified"] = parent_qualified
+            symbols.append(sym)
+            # Recurse into class body for methods + nested classes.
+            body = target.child_by_field_name("body")
+            if body:
+                inner_scope = sym["qualified"]
+                _walk(src, body, inner_scope,
+                      parent_qualified=sym["qualified"],
+                      symbols=symbols, imports=imports)
+
+
 def extract_python(source: bytes, module_qualname: str) -> dict:
     """Parse source bytes and emit symbols + imports lists.
 
@@ -60,52 +132,8 @@ def extract_python(source: bytes, module_qualname: str) -> dict:
     qualified names. The caller computes it from the file path.
     """
     tree = _PARSER.parse(source)
-    root = tree.root_node
     symbols: list[Symbol] = []
     imports: list[Import] = []
-
-    for child in root.children:
-        if child.type == "function_definition":
-            symbols.append(_extract_function(source, child, module_qualname))
-        elif child.type == "class_definition":
-            symbols.append(_extract_class(source, child, module_qualname))
+    _walk(source, tree.root_node, module_qualname, parent_qualified=None,
+          symbols=symbols, imports=imports)
     return {"symbols": symbols, "imports": imports}
-
-
-def _name_of(node) -> str:
-    name_node = node.child_by_field_name("name")
-    return name_node.text.decode("utf-8") if name_node else "<anon>"
-
-
-def _extract_function(src: bytes, node, scope: str, kind: str = "function") -> Symbol:
-    name = _name_of(node)
-    qualified = f"{scope}.{name}" if scope else name
-    return {
-        "name": name,
-        "qualified": qualified,
-        "kind": kind,
-        "parent_id": None,
-        "start_line": node.start_point[0] + 1,
-        "end_line": node.end_point[0] + 1,
-        "start_byte": node.start_byte,
-        "end_byte": node.end_byte,
-        "signature": _signature_function(src, node),
-        "docstring": None,
-    }
-
-
-def _extract_class(src: bytes, node, scope: str) -> Symbol:
-    name = _name_of(node)
-    qualified = f"{scope}.{name}" if scope else name
-    return {
-        "name": name,
-        "qualified": qualified,
-        "kind": "class",
-        "parent_id": None,
-        "start_line": node.start_point[0] + 1,
-        "end_line": node.end_point[0] + 1,
-        "start_byte": node.start_byte,
-        "end_byte": node.end_byte,
-        "signature": _signature_class(src, node),
-        "docstring": None,
-    }

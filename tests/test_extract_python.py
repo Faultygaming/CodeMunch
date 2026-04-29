@@ -28,3 +28,57 @@ def test_extracts_class():
     assert cls["kind"] == "class"
     assert cls["qualified"] == "pkg.core.Calculator"
     assert cls["signature"].startswith("class Calculator")
+
+
+def test_extracts_methods_with_parent():
+    result = extract_python(
+        (FIXTURE / "pkg" / "core.py").read_bytes(),
+        module_qualname="pkg.core",
+    )
+    by_qualified = {s["qualified"]: s for s in result["symbols"]}
+    assert "pkg.core.Calculator.add" in by_qualified
+    method = by_qualified["pkg.core.Calculator.add"]
+    assert method["kind"] == "method"
+    # parent should be Calculator (resolved by indexer; here just check it's not None)
+    assert method["parent_qualified"] == "pkg.core.Calculator"
+
+
+def test_extracts_classmethod():
+    result = extract_python(
+        (FIXTURE / "pkg" / "core.py").read_bytes(),
+        module_qualname="pkg.core",
+    )
+    by_q = {s["qualified"]: s for s in result["symbols"]}
+    assert "pkg.core.Calculator.from_string" in by_q
+    assert by_q["pkg.core.Calculator.from_string"]["kind"] == "method"
+
+
+def test_extracts_async_function():
+    result = extract_python(
+        (FIXTURE / "pkg" / "core.py").read_bytes(),
+        module_qualname="pkg.core",
+    )
+    by_q = {s["qualified"]: s for s in result["symbols"]}
+    assert "pkg.core.fetch_async" in by_q
+
+
+def test_extracts_nested_class():
+    result = extract_python(
+        (FIXTURE / "pkg" / "core.py").read_bytes(),
+        module_qualname="pkg.core",
+    )
+    by_q = {s["qualified"]: s for s in result["symbols"]}
+    assert "pkg.core.Calculator.Inner" in by_q
+    assert by_q["pkg.core.Calculator.Inner"]["kind"] == "class"
+
+
+def test_decorator_extends_start_line():
+    src = (
+        b"@staticmethod\n"
+        b"def standalone_decorated(value):\n"
+        b"    return value\n"
+    )
+    result = extract_python(src, module_qualname="m")
+    sym = result["symbols"][0]
+    # start_line should be 1 (the decorator line) when include_decorators=True
+    assert sym["start_line"] == 1
