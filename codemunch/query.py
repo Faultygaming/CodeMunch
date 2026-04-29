@@ -81,3 +81,34 @@ class Query:
             }
         finally:
             conn.close()
+
+    def get_file_outline(self, file: str) -> dict | None:
+        conn = self._conn()
+        try:
+            f = conn.execute(
+                "SELECT id, language FROM files WHERE path = ?", (file,)
+            ).fetchone()
+            if f is None:
+                return None
+            file_id, language = f
+            symbols = [
+                {"name": r[0], "qualified": r[1], "kind": r[2],
+                 "start_line": r[3], "end_line": r[4], "signature": r[5]}
+                for r in conn.execute(
+                    "SELECT name, qualified, kind, start_line, end_line, signature "
+                    "FROM symbols WHERE file_id = ? ORDER BY start_line",
+                    (file_id,),
+                )
+            ]
+            imports = [
+                {"module": r[0], "symbol": r[1], "alias": r[2], "line": r[3]}
+                for r in conn.execute(
+                    "SELECT module, symbol, alias, line FROM imports "
+                    "WHERE file_id = ? ORDER BY line",
+                    (file_id,),
+                )
+            ]
+            return {"file": file, "language": language,
+                    "symbols": symbols, "imports": imports}
+        finally:
+            conn.close()

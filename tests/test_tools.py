@@ -71,3 +71,15 @@ def test_get_symbol_source_stale_when_file_edited(indexed_repo):
     src = q.get_symbol_source("pkg.core.compute")
     assert src is not None
     assert src.get("stale") is True
+
+
+def test_file_outline(indexed_repo):
+    q = Query(indexed_repo)
+    out = q.get_file_outline("pkg/core.py")
+    assert out["file"] == "pkg/core.py"
+    assert out["language"] == "python"
+    names = {s["name"] for s in out["symbols"]}
+    assert "compute" in names
+    assert "Calculator" in names
+    modules = {i["module"] for i in out["imports"]}
+    assert "pkg.utils" in modules
