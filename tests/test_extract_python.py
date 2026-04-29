@@ -125,3 +125,28 @@ def test_extracts_relative_import():
     modules = [i["module"] for i in result["imports"]]
     assert "." in modules
     assert "..pkg" in modules
+
+
+def test_extracts_docstring_function():
+    result = extract_python(
+        (FIXTURE / "pkg" / "core.py").read_bytes(),
+        module_qualname="pkg.core",
+    )
+    by_q = {s["qualified"]: s for s in result["symbols"]}
+    assert by_q["pkg.core.compute"]["docstring"] == "Return the sum of x and y."
+
+
+def test_extracts_docstring_class():
+    result = extract_python(
+        (FIXTURE / "pkg" / "core.py").read_bytes(),
+        module_qualname="pkg.core",
+    )
+    by_q = {s["qualified"]: s for s in result["symbols"]}
+    assert by_q["pkg.core.Calculator"]["docstring"] == "A simple calculator."
+
+
+def test_docstring_truncated_to_500():
+    long_doc = "x" * 1000
+    src = f'def f():\n    """{long_doc}"""\n    pass\n'.encode()
+    result = extract_python(src, module_qualname="m")
+    assert len(result["symbols"][0]["docstring"]) == 500

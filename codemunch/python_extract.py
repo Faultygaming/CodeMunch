@@ -89,7 +89,7 @@ def _build_symbol(src, target_node, outer_node, scope, kind) -> Symbol:
         "start_byte": outer_node.start_byte,
         "end_byte": outer_node.end_byte,
         "signature": sig,
-        "docstring": None,
+        "docstring": _extract_docstring(target_node),
     }
 
 
@@ -137,6 +137,36 @@ def _walk(src, node, scope, parent_qualified, symbols, imports):
                 _walk(src, body, inner_scope,
                       parent_qualified=sym["qualified"],
                       symbols=symbols, imports=imports)
+
+
+def _extract_docstring(node) -> str | None:
+    """Return docstring text (no quotes), truncated to 500 chars, or None.
+
+    Handles triple-quoted and single-quoted strings. In tree-sitter-python the
+    docstring appears as a bare `string` node directly under the `block` (not
+    wrapped in `expression_statement`), so we look for the first `string` child.
+    We extract the inner text via the `string_content` child node to avoid
+    manual quote-stripping.
+    """
+    body = node.child_by_field_name("body")
+    if body is None:
+        return None
+    for stmt in body.children:
+        # tree-sitter-python: docstring is a bare `string` directly under block
+        if stmt.type == "string":
+            for inner in stmt.children:
+                if inner.type == "string_content":
+                    return inner.text.decode("utf-8", errors="replace")[:500]
+            return None
+        # Fallback: some versions may wrap in expression_statement
+        if stmt.type == "expression_statement":
+            for inner in stmt.children:
+                if inner.type == "string":
+                    for content in inner.children:
+                        if content.type == "string_content":
+                            return content.text.decode("utf-8", errors="replace")[:500]
+            return None
+    return None
 
 
 def _try_extract_constant(src, assign_node, scope) -> Symbol | None:
