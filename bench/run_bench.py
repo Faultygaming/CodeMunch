@@ -124,7 +124,7 @@ def main() -> None:
     p95 = sorted(savings)[int(len(savings) * 0.95) - 1] if len(savings) >= 20 else max(savings)
     mean = statistics.mean(savings)
 
-    md = ["# codemunch benchmark — results", ""]
+    md = ["# codemunch benchmark - results", ""]
     md.append(f"Repo: `{repo}`")
     md.append(f"Index: {stats['indexed']} files indexed, {stats['skipped']} skipped, {index_ms} ms")
     md.append("")
@@ -147,7 +147,7 @@ def main() -> None:
               "tool-call framing, and any subsequent file reads the model still does. "
               "Token estimate `bytes/4` is a rough heuristic; real tokens differ.")
     out = here / "results.md"
-    out.write_text("\n".join(md))
+    out.write_text("\n".join(md), encoding="utf-8")
     print(f"\nWrote {out}")
 
 
