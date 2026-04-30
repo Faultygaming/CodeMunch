@@ -118,3 +118,30 @@ def test_context_bundle(indexed_repo):
     assert bundle["target"]["source"] is not None
     assert "callers" in bundle
     assert "imports_needed" in bundle
+
+
+def test_full_lifecycle_index_then_query(tmp_path):
+    """Index → modify file → reindex → query reflects new state."""
+    import shutil, time
+    from codemunch.indexer import Indexer
+    from codemunch.query import Query
+    repo = tmp_path / "repo"
+    shutil.copytree(FIXTURE, repo)
+    Indexer(repo).reindex(force=True)
+    q = Query(repo)
+    assert q.get_symbol_source("pkg.core.compute") is not None
+
+    # Add a new symbol
+    new_file = repo / "pkg" / "added.py"
+    new_file.write_text("def newly_added():\n    return 1\n")
+    time.sleep(0.01)
+    Indexer(repo).reindex(force=False)
+    src = q.get_symbol_source("pkg.added.newly_added")
+    assert src is not None
+    assert "newly_added" in src["source"]
+
+
+def test_find_references_respects_limit(indexed_repo):
+    q = Query(indexed_repo)
+    refs = q.find_references("compute", limit=1)
+    assert len(refs) == 1
