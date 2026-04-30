@@ -68,13 +68,13 @@ class FileFilter:
     def __init__(self, root: Path, extra_skip: list[str] | None = None):
         self._root = Path(root).resolve()
         self._builtin = pathspec.PathSpec.from_lines(
-            "gitwildmatch", _BUILTIN_SKIP
+            "gitignore", _BUILTIN_SKIP
         )
         gi = self._root / ".gitignore"
         gi_lines = gi.read_text().splitlines() if gi.exists() else []
-        self._gitignore = pathspec.PathSpec.from_lines("gitwildmatch", gi_lines)
+        self._gitignore = pathspec.PathSpec.from_lines("gitignore", gi_lines)
         self._extra = pathspec.PathSpec.from_lines(
-            "gitwildmatch", extra_skip or []
+            "gitignore", extra_skip or []
         )
 
     def is_skipped(self, path: Path) -> bool:
