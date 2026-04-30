@@ -133,6 +133,38 @@ class Query:
         finally:
             conn.close()
 
+    def get_context_bundle(self, qualified_name: str,
+                           include_callers: bool = True,
+                           include_imports: bool = True,
+                           max_callers: int = 5) -> dict | None:
+        target = self.get_symbol_source(qualified_name)
+        if target is None or target.get("stale"):
+            return {"target": target, "callers": [], "imports_needed": []}
+
+        callers = []
+        if include_callers:
+            short_name = qualified_name.rsplit(".", 1)[-1]
+            for ref in self.find_references(short_name, limit=max_callers * 4):
+                if ref["file"] == target["file"]:
+                    continue
+                callers.append(ref)
+                if len(callers) >= max_callers:
+                    break
+
+        imports_needed = []
+        if include_imports:
+            outline = self.get_file_outline(target["file"])
+            if outline:
+                source = target["source"]
+                for imp in outline["imports"]:
+                    needle = imp.get("alias") or imp.get("symbol") or \
+                             imp["module"].split(".")[-1]
+                    if needle and needle in source:
+                        imports_needed.append(imp)
+
+        return {"target": target, "callers": callers,
+                "imports_needed": imports_needed}
+
     def find_references(self, name: str, limit: int = 200) -> list[dict]:
         limit = min(max(int(limit), 1), HARD_LIMIT)
         conn = self._conn()

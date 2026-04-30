@@ -107,3 +107,14 @@ def test_find_references_substring_match(indexed_repo):
     q = Query(indexed_repo)
     refs = q.find_references("compute", limit=20)
     assert len(refs) >= 1
+
+
+def test_context_bundle(indexed_repo):
+    q = Query(indexed_repo)
+    bundle = q.get_context_bundle("pkg.core.compute",
+                                  include_callers=True,
+                                  include_imports=True,
+                                  max_callers=5)
+    assert bundle["target"]["source"] is not None
+    assert "callers" in bundle
+    assert "imports_needed" in bundle
