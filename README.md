@@ -1,7 +1,11 @@
 # codemunch
 
+[![tests](https://github.com/Faultygaming/CodeMunch/actions/workflows/test.yml/badge.svg)](https://github.com/Faultygaming/CodeMunch/actions/workflows/test.yml)
+
 Token-efficient MCP server for Python source code retrieval. Returns code at
 **symbol granularity** (function, class, method, constant) instead of full files.
+
+Tested on Linux, macOS, and Windows (Python 3.10 and 3.12).
 
 A clean-room reimplementation of the symbol-retrieval mechanism from
 [`jgravelle/jcodemunch-mcp`](https://github.com/jgravelle/jcodemunch-mcp) — no
