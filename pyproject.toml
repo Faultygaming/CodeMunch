@@ -3,7 +3,7 @@ name = "codemunch"
 version = "0.1.0"
 description = "Token-efficient MCP server for Python source code retrieval. Clean-room, zero-egress."
 requires-python = ">=3.10"
-authors = [{ name = "Jimmy" }]
+authors = [{ name = "Faultygaming" }]
 dependencies = [
     "mcp>=1.10.0,<2.0.0",
     "tree-sitter-language-pack>=0.7.0,<1.0.0",

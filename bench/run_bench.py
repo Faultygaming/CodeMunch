@@ -13,6 +13,20 @@ from codemunch.indexer import Indexer
 from codemunch.query import Query
 
 
+SKIP_DIRS = {".venv", "venv", ".git", "__pycache__", "node_modules",
+             "dist", "build", ".pytest_cache", ".mypy_cache", ".ruff_cache",
+             ".tox", ".nox", ".codemunch"}
+
+
+def walk_python_files(repo: Path):
+    for p in repo.rglob("*.py"):
+        if not p.is_file():
+            continue
+        if any(part in SKIP_DIRS for part in p.relative_to(repo).parts):
+            continue
+        yield p
+
+
 def file_size(repo: Path, file: str) -> int:
     p = repo / file
     return p.stat().st_size if p.exists() else 0
@@ -22,7 +36,7 @@ def baseline_bytes(repo: Path, tool: str, args: dict, q: Query) -> int:
     if tool == "search_symbols":
         total = 0
         needle = args["query"].lower().encode()
-        for p in repo.rglob("*.py"):
+        for p in walk_python_files(repo):
             try:
                 data = p.read_bytes()
                 if needle in data.lower():
@@ -38,11 +52,11 @@ def baseline_bytes(repo: Path, tool: str, args: dict, q: Query) -> int:
     if tool == "get_file_outline":
         return file_size(repo, args["file"])
     if tool == "get_repo_outline":
-        return sum(p.stat().st_size for p in repo.rglob("*.py") if p.is_file())
+        return sum(p.stat().st_size for p in walk_python_files(repo))
     if tool == "find_references":
         needle = args["name"].encode()
         total = 0
-        for p in repo.rglob("*.py"):
+        for p in walk_python_files(repo):
             try:
                 if needle in p.read_bytes():
                     total += p.stat().st_size
@@ -83,7 +97,7 @@ def call_tool(tool: str, args: dict, q: Query):
 def main() -> None:
     here = Path(__file__).resolve().parent
     config = json.loads((here / "queries.json").read_text())
-    repo = Path(config["repo_path"]).resolve()
+    repo = (here / config["repo_path"]).resolve()
     if not repo.exists():
         raise SystemExit(f"repo not found: {repo}")
 
@@ -125,7 +139,7 @@ def main() -> None:
     mean = statistics.mean(savings)
 
     md = ["# codemunch benchmark - results", ""]
-    md.append(f"Repo: `{repo}`")
+    md.append(f"Repo: `{repo.name}`")
     md.append(f"Index: {stats['indexed']} files indexed, {stats['skipped']} skipped, {index_ms} ms")
     md.append("")
     md.append(f"**Headline:** median savings = **{median*100:.1f}%** "

@@ -3,55 +3,73 @@
 Token-efficient MCP server for Python source code retrieval. Returns code at
 **symbol granularity** (function, class, method, constant) instead of full files.
 
-Clean-room rewrite of the symbol-retrieval mechanism from the upstream
-`jcodemunch-mcp` project. **Zero outbound network access** by design and by
-test (see `tests/test_socket_tripwire.py`). Three hard dependencies. Audit-friendly
-package, ~600 lines of Python.
+A clean-room reimplementation of the symbol-retrieval mechanism from
+[`jgravelle/jcodemunch-mcp`](https://github.com/jgravelle/jcodemunch-mcp) — no
+upstream code is reused; this project was written from scratch with a reduced
+surface area, hard zero-egress guarantees, and no auto-config-patching of user
+files. See [`SECURITY.md`](SECURITY.md) for the full list of features
+deliberately omitted.
+
+**Zero outbound network access** by design and by test (see
+`tests/test_socket_tripwire.py`). Three hard dependencies. Audit-friendly
+package, ~1,000 lines of Python.
 
 ## Status
 
 - 65 passing tests, 1 skipped (Windows symlinks unavailable)
-- Benchmark vs `C:\VSCode\codextrader` (319 indexed Python files): **97.8% median bytes-saved** vs full-file baseline
+- Benchmark suite under `bench/` runs against a target repo and reports
+  bytes-saved vs full-file baseline (see [Benchmark](#benchmark))
 - Source grep + runtime socket tripwire both confirm zero egress
 
 ## Install
 
 ```bash
-git clone <this-repo> C:\VSCode\codemunch
-cd C:\VSCode\codemunch
+git clone https://github.com/Faultygaming/CodeMunch.git
+cd CodeMunch
 python -m venv .venv
+
+# Windows
 .venv\Scripts\activate
+
+# macOS / Linux
+source .venv/bin/activate
+
 pip install -e ".[dev]"
 ```
 
+Requires Python 3.10+.
+
 ## Configure (Claude Code)
 
-Manual edit only. We do not auto-patch your config files.
+Manual edit only. This server does not auto-patch your config files.
 
-Add to your `~/.claude/settings.json`:
+Add to your `~/.claude/settings.json` (or the equivalent MCP-client config):
 
 ```json
 {
   "mcpServers": {
     "codemunch": {
-      "command": "C:\\VSCode\\codemunch\\.venv\\Scripts\\python.exe",
+      "command": "/absolute/path/to/CodeMunch/.venv/bin/python",
       "args": [
         "-m", "codemunch.server",
-        "--allow-root", "C:/VSCode/codextrader",
-        "--allow-root", "C:/VSCode/DTG"
+        "--allow-root", "/absolute/path/to/your/repo",
+        "--allow-root", "/absolute/path/to/another/repo"
       ]
     }
   }
 }
 ```
 
+On Windows, point `command` at `.venv\Scripts\python.exe` and use
+forward-slashed absolute paths in `--allow-root`.
+
 Repeat `--allow-root` for every repo you want indexed. Paths outside this
-allowlist are hard-rejected.
+allowlist are hard-rejected — no fallback.
 
 ## First run
 
-In Claude Code, ask the model to call `index_folder` with one of your allowed
-paths. Subsequent retrieval calls will use the index.
+In your MCP client, ask the model to call `index_folder` with one of your
+allowed paths. Subsequent retrieval calls will use the index.
 
 ## Tools
 
@@ -72,8 +90,13 @@ paths. Subsequent retrieval calls will use the index.
 python bench/run_bench.py
 ```
 
-Writes `bench/results.md`. Median savings vs full-file baseline are reported
-honestly - no rigging. Latest run: 97.8% median.
+Writes `bench/results.md`. By default the included `bench/queries.json`
+benchmarks codemunch's own source as a small, self-contained sanity check.
+Edit `repo_path` and `queries` in `queries.json` to benchmark against your own
+codebase — savings scale up substantially with codebase size, since whole-file
+reads dominate the baseline at the long tail. Numbers are reported honestly:
+negative savings on tiny files (where JSON wrapping exceeds the file size)
+are not hidden.
 
 ## Tests
 
@@ -82,11 +105,24 @@ python -m pytest tests/ -q
 ```
 
 The suite includes:
-- `test_no_network.py` - source-level grep guard (no http/socket/subprocess imports)
-- `test_socket_tripwire.py` - runtime monkey-patch guarantee (zero sockets opened during full lifecycle)
+- `test_no_network.py` — source-level grep guard (no `http`/`socket`/`subprocess` imports)
+- `test_socket_tripwire.py` — runtime monkey-patch guarantee (zero sockets opened during full lifecycle)
+
+## Attribution
+
+This project is a clean-room reimplementation of the symbol-retrieval idea
+introduced in [`jgravelle/jcodemunch-mcp`](https://github.com/jgravelle/jcodemunch-mcp)
+by J. Gravelle. None of that project's source code is reused here; the
+mechanism (tree-sitter symbol indexing + sub-file retrieval) was rebuilt from
+scratch with a much smaller surface area and stricter egress guarantees. See
+[`SECURITY.md`](SECURITY.md) for the explicit list of upstream features that
+were deliberately *not* carried over.
+
+## License
+
+MIT. See [`LICENSE`](LICENSE).
 
 ## See also
 
-- [`docs/superpowers/specs/2026-04-29-codemunch-rewrite-design.md`](docs/superpowers/specs/2026-04-29-codemunch-rewrite-design.md) - design spec
-- [`docs/superpowers/plans/2026-04-29-codemunch-rewrite.md`](docs/superpowers/plans/2026-04-29-codemunch-rewrite.md) - implementation plan
-- [`SECURITY.md`](SECURITY.md) - security model
+- [`SECURITY.md`](SECURITY.md) — security model, threat analysis, and the list
+  of upstream features deliberately removed

@@ -25,9 +25,12 @@ This project assumes:
 - The redaction regexes are heuristics. They catch common patterns; they will not catch every conceivable secret. Defense is layered (file-skip first, then redaction).
 - `find_references` is approximate. It can miss references via dynamic dispatch / reflection.
 
-## What was deliberately removed (vs upstream `jcodemunch-mcp`)
+## What was deliberately not carried over from upstream
 
-The upstream had these features; we removed them all:
+This project is a clean-room reimplementation of the symbol-retrieval idea
+from [`jgravelle/jcodemunch-mcp`](https://github.com/jgravelle/jcodemunch-mcp).
+No upstream code is reused. The following features the upstream offers were
+deliberately omitted to shrink the trust surface:
 
 - Telemetry / "community counter" with anonymous install IDs
 - `_savings.json`, `telemetry.db` writes to `~/.code-index/`
