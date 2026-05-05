@@ -5,7 +5,7 @@
 Token-efficient MCP server for Python source code retrieval. Returns code at
 **symbol granularity** (function, class, method, constant) instead of full files.
 
-Tested on Linux, macOS, and Windows (Python 3.10 and 3.12).
+Tested on Linux, macOS, and Windows (Python 3.10, 3.12, and 3.14).
 
 A clean-room reimplementation of the symbol-retrieval mechanism from
 [`jgravelle/jcodemunch-mcp`](https://github.com/jgravelle/jcodemunch-mcp) — no
