@@ -16,6 +16,7 @@ from mcp.types import Tool, TextContent
 from codemunch.db import UnsafeIndexError
 from codemunch.indexer import Indexer, NotARepoError, require_repo
 from codemunch.paths import PathGuard, PathTraversalError
+from codemunch.langs import all_languages
 from codemunch.query import Query
 from codemunch.redact import redact
 
@@ -33,6 +34,8 @@ _KINDS = (
     "module, namespace, object, record, constant, type, macro, declaration, "
     "section, patch, patch_file, job, key."
 )
+_LANGUAGES = ", ".join(
+    sorted(lang.name for lang in all_languages()) + ["text"])
 _IDS = (
     "symbol: an id `<file>::<path>` (with `#<n>` for the n-th symbol of "
     "that path in the file), a qualified name (`pkg.mod.Class.method`, "
@@ -75,7 +78,7 @@ def build_tools() -> list[Tool]:
              description=(
                  "Find symbols by case-insensitive substring of name or "
                  "qualified name; exact names first. " + _KINDS + " "
-                 "language: e.g. python, rust, java, shell, text. "
+                 "language: one of " + _LANGUAGES + ". "
                  "path_prefix: only files whose path starts with it. "
                  "Each result has an id for get_symbol_source."),
              inputSchema={
