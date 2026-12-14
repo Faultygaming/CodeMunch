@@ -23,7 +23,7 @@ SPEC = Spec(
 LANGUAGE = Language(
     name="cpp",
     extensions=(".cc", ".cpp", ".cxx", ".c++", ".h", ".hh", ".hpp", ".hxx",
-                ".H", ".inl", ".ipp", ".tpp"),
+                ".C", ".H", ".inl", ".ipp", ".tpp"),
     grammar="cpp",
     spec=SPEC,
 )

@@ -14,6 +14,7 @@ HARD_LIMIT = 500
 MAX_AMBIGUOUS = 20
 NOTES_MAX = 4096  # bytes of note text in a context bundle
 MAX_NOTES = 20
+OUTLINE_MAX_FILES = 2000  # file names listed by get_repo_outline
 _DOC_KINDS = ("section", "patch")
 _CODE_SPAN = re.compile(r"`([^`\n]+)`")
 
@@ -227,8 +228,16 @@ class Query:
                     ).fetchall()
                     if rows:
                         return [_sym_row(r) for r in rows]
-                # The file part names an indexed file: look up the rest in it.
-                file, text = id_file, guesses[-1][0]
+                # The file part names an indexed file: look up the rest
+                # in it. `Type::member` can also name a file `Type`, so
+                # fall back to reading the whole text as a name.
+                rows = self._by_name(conn, guesses[-1][0], id_file)
+                if rows:
+                    return rows
+        return self._by_name(conn, text, file)
+
+    def _by_name(self, conn, text: str, file: str | None) -> list[dict]:
+        """Exact qualified name, then path or name suffix, in file if given."""
         name = text.replace("::", ".")
         where_file = " AND f.path = :file" if file is not None else ""
         params = {"t": name, "n": len(name), "file": file}
@@ -328,9 +337,14 @@ class Query:
                     "SELECT p.name FROM symbols s JOIN symbols p "
                     "ON s.parent_id = p.id WHERE s.id = ?", (found["rowid"],)
                 ).fetchone()
-                if row is None:
+                # Out-of-line `Foo::bar` and Lua `M:bar` have no parent
+                # row; the path still names the owner.
+                segments = found["path"].split(".")
+                owner = row[0] if row else (
+                    segments[-2] if len(segments) > 1 else None)
+                if owner is None:
                     return None
-                method, name = name, row[0]
+                method, name = name, owner
             elif found["kind"] not in METHOD_PARENTS:
                 return None
             ids = [make_id(r[0], r[1], r[2]) for r in conn.execute(
@@ -457,13 +471,16 @@ class Query:
             (sym_count,) = conn.execute(
                 "SELECT count(*) FROM symbols"
             ).fetchone()
-            tree = self._build_tree(files, max_depth)
-            return {
+            tree, listed = self._build_tree(files, max_depth, OUTLINE_MAX_FILES)
+            out = {
                 "root": str(self.root),
                 "tree": tree,
                 "file_count": file_count,
                 "symbol_count": sym_count,
             }
+            if listed < file_count:
+                out["truncated"] = True
+            return out
         finally:
             conn.close()
 
@@ -551,7 +568,12 @@ class Query:
                     enumerate(text.splitlines(), start=1) if pattern.search(line)]
             if not hits:
                 continue
-            spans = self._spans(rel)
+            # Spans come from the index; refresh a changed file first so
+            # `in` names the symbol around the line as it is now.
+            state = self._refresh_if_changed(rel)
+            if state == "gone":
+                continue
+            spans = [] if state == "too_big" else self._spans(rel)
             for lineno, line in hits:
                 ref = {"file": rel, "line": lineno,
                        "snippet": line.strip()[:200]}
@@ -583,16 +605,31 @@ class Query:
         return best[2] if best else None
 
     @staticmethod
-    def _build_tree(files: list[str], max_depth: int) -> dict:
+    def _build_tree(files: list[str], max_depth: int,
+                    max_files: int) -> tuple[dict, int]:
+        """Directory tree of files, and how many names it lists.
+
+        Past max_files, files are counted in `more` of the deepest
+        directory already listed, so a large repo gives a bounded
+        response.
+        """
         root: dict = {"files": [], "subdirs": {}}
+        listed = 0
         for path in files:
             parts = path.split("/")
             if len(parts) > max_depth:
                 parts = parts[: max_depth - 1] + ["/".join(parts[max_depth - 1:])]
+            room = listed < max_files
             cursor = root
             for p in parts[:-1]:
+                if not room and p not in cursor["subdirs"]:
+                    break
                 cursor = cursor["subdirs"].setdefault(
                     p, {"files": [], "subdirs": {}}
                 )
-            cursor["files"].append(parts[-1])
-        return root
+            if room:
+                cursor["files"].append(parts[-1])
+                listed += 1
+            else:
+                cursor["more"] = cursor.get("more", 0) + 1
+        return root, listed

@@ -121,7 +121,10 @@ def build_tools() -> list[Tool]:
                  "required": ["repo_path", "file"],
              }),
         Tool(name="get_repo_outline",
-             description="Return nested tree of dirs/files plus aggregate counts.",
+             description=(
+                 "Return nested tree of dirs/files plus aggregate counts. "
+                 "Lists at most 2,000 file names; past that a directory "
+                 "gives `more: n` and the result has truncated: true."),
              inputSchema={
                  "type": "object",
                  "properties": {

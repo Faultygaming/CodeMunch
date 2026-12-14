@@ -140,11 +140,13 @@ class Indexer:
                 if stats["indexed"] % BATCH_SIZE == 0:
                     conn.commit()
 
-            for old in known.keys() - seen:
-                conn.execute("DELETE FROM files WHERE path=?", (old,))
-                stats["deleted"] += 1
-            for old in known_big.keys() - seen_big:
-                conn.execute("DELETE FROM skipped_files WHERE path=?", (old,))
+            # Past the file cap, files not reached are unseen, not deleted.
+            if not stats.get("truncated"):
+                for old in known.keys() - seen:
+                    conn.execute("DELETE FROM files WHERE path=?", (old,))
+                    stats["deleted"] += 1
+                for old in known_big.keys() - seen_big:
+                    conn.execute("DELETE FROM skipped_files WHERE path=?", (old,))
 
             conn.commit()
             stats["ms"] = int((time.monotonic() - t0) * 1000)
