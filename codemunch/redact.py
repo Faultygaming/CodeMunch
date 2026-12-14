@@ -70,6 +70,12 @@ _TAIL = frozenset({"base", "b64", "base64", "hex"})
 # Directives whose value follows a space: redis.conf `requirepass x`.
 _SPACE_KEYS = frozenset({"requirepass", "masterauth"})
 
+# Every key rule needs one of these in the line; other lines are
+# skipped, which keeps redaction of a whole file cheap.
+_HINT_WORDS = ("pass", "pwd", "secret", "token", "key", "auth", "credential",
+               "private")
+_HINT = re.compile(r"(?i)" + "|".join(_HINT_WORDS))
+
 _SPLIT = re.compile(r"[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 
 
@@ -338,6 +344,9 @@ def _config_lines(text: str) -> str:
                 out.append(body[:indent] + _MASK + end)
                 continue
             block = None
+        if not _HINT.search(body):
+            out.append(line)
+            continue
         body, block = _config_line(body)
         out.append(body + end)
     return "".join(out)
@@ -368,23 +377,45 @@ def _xml(m: re.Match) -> str:
     return f"<{name}>{_MASK}</{name}>"
 
 
+# Each value-shape rule runs only when the lower-cased text holds a
+# literal the rule needs: `in` is far cheaper than a pattern that
+# tries every position.
+_SHAPES = [
+    (("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "_pat_", "npm_", "hf_", "xox", "glpat-", "aiza", "k_live_",
+      "k_test_", "sk-", "pypi-", "akia", "asia", "eyj"), _TOKEN, _token),
+    (("://",), _URL_USERINFO, _url),
+    (("/services/", "/webhooks/"), _WEBHOOK, r"\1<REDACTED:token>"),
+    ((";password", "; password", ";pwd", "; pwd"), _CONN_PASSWORD,
+     r"\1<REDACTED:credential>"),
+    (("sshpass",), _SSHPASS, r"\1<REDACTED:credential>"),
+    (("authorization",), _AUTH_HEADER, r"\1<REDACTED:auth>"),
+    (("bearer",), _BEARER, r"\1<REDACTED:auth>"),
+    (("aws",), _AWS_SECRET, r"\1<REDACTED:aws_secret>"),
+    (("-u",), _USER_FLAG, _user_flag),
+]
+
+
 def redact(text: str, mode: str = CODE) -> str:
     """Mask secrets in text. mode is CODE or CONFIG; see the module doc."""
     config = mode == CONFIG
     text = _key_blocks(text)
-    text = _TOKEN.sub(_token, text)
-    text = _URL_USERINFO.sub(_url, text)
-    text = _WEBHOOK.sub(r"\1<REDACTED:token>", text)
-    text = _CONN_PASSWORD.sub(r"\1<REDACTED:credential>", text)
-    text = _SSHPASS.sub(r"\1<REDACTED:credential>", text)
-    text = _AUTH_HEADER.sub(r"\1<REDACTED:auth>", text)
-    text = _BEARER.sub(r"\1<REDACTED:auth>", text)
-    text = _AWS_SECRET.sub(r"\1<REDACTED:aws_secret>", text)
-    text = _USER_FLAG.sub(_user_flag, text)
-    text = _QUOTED.sub(_quoted(config), text)
-    text = _FLAG.sub(_flag(config), text)
+    low = text.lower()
+    for needles, pattern, repl in _SHAPES:
+        if any(n in low for n in needles):
+            text = pattern.sub(repl, text)
+    if not any(w in low for w in _HINT_WORDS):
+        return text
+    quoted, flag = _quoted(config), _flag(config)
+    out = []
+    for line in text.splitlines(keepends=True):
+        if _HINT.search(line):
+            line = _QUOTED.sub(quoted, line)
+            line = _FLAG.sub(flag, line)
+            if config:
+                line = _FLOW.sub(_flow, line)
+                line = _XML.sub(_xml, line)
+        out.append(line)
+    text = "".join(out)
     if config:
         text = _config_lines(text)
-        text = _FLOW.sub(_flow, text)
-        text = _XML.sub(_xml, text)
     return text
