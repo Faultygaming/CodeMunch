@@ -86,6 +86,15 @@ def test_markdown_duplicate_headings(tmp_path):
     assert second["source"] == "## Setup\nsecond\n"
 
 
+def test_heading_with_double_colon_resolves_by_id(tmp_path):
+    (tmp_path / ".git").mkdir()
+    (tmp_path / "api.md").write_text("# Use Lamp::on\n\nx\n")
+    q = Query(tmp_path)
+    sid = q.get_file_outline("api.md")["symbols"][0]["id"]
+    assert sid == "api.md::Use Lamp::on"
+    assert q.get_symbol_source(sid)["source"] == "# Use Lamp::on\n\nx\n"
+
+
 def test_ambiguity_capped_at_20(tmp_path):
     (tmp_path / ".git").mkdir()
     for i in range(25):

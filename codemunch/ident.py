@@ -36,11 +36,12 @@ def split_id(text: str) -> tuple[str, list[tuple[str, int]]] | None:
     """
     if "::" not in text:
         return None
-    file, rest = text.split("::", 1)
-    rest = rest.replace("::", ".")
+    file, raw = text.split("::", 1)
     guesses = []
-    m = _ORDINAL.fullmatch(rest)
-    if m:
-        guesses.append((m.group(1), int(m.group(2))))
-    guesses.append((rest, 1))
+    # Headings and patch subjects can hold a literal `::`; try them last.
+    for rest in dict.fromkeys((raw.replace("::", "."), raw)):
+        m = _ORDINAL.fullmatch(rest)
+        if m:
+            guesses.append((m.group(1), int(m.group(2))))
+        guesses.append((rest, 1))
     return file, guesses

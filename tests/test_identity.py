@@ -49,7 +49,9 @@ def q(tmp_path):
 def test_make_and_split_id():
     assert make_id("a.rs", "Foo.new", 1) == "a.rs::Foo.new"
     assert make_id("a.rs", "Foo.new", 2) == "a.rs::Foo.new#2"
-    assert split_id("a.rs::Foo::new#2") == ("a.rs", [("Foo.new", 2), ("Foo.new#2", 1)])
+    assert split_id("a.rs::Foo::new#2") == ("a.rs", [
+        ("Foo.new", 2), ("Foo.new#2", 1), ("Foo::new", 2), ("Foo::new#2", 1)])
+    assert split_id("a.rs::Foo.new") == ("a.rs", [("Foo.new", 1)])
     assert split_id("Foo.new") is None
 
 
