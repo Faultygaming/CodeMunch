@@ -58,6 +58,19 @@ _BUILTIN_SKIP = [
     ".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "*.crt", "*.cer",
     "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "*_rsa", "*_dsa",
     "**/.aws/credentials", "**/.ssh/**", "secrets.yaml", "secrets.json",
+    # Credential stores of common tools.
+    ".netrc", "_netrc", ".npmrc", ".yarnrc.yml", ".pypirc", ".pgpass",
+    ".my.cnf", ".s3cfg", ".boto", ".git-credentials", ".htpasswd",
+    ".dockercfg", "**/.docker/config.json", "**/.kube/**", "kubeconfig",
+    "*.kubeconfig", "**/.gnupg/**", "**/.cargo/credentials",
+    "**/.cargo/credentials.toml", ".vault-token", ".terraformrc",
+    "terraform.rc", "*.tfstate", "*.tfstate.*", "*.tfvars",
+    # Credential and key files by name.
+    "*credentials*.json", "*credentials*.yaml",
+    "*credentials*.yml", "client_secret*.json", "service-account*.json",
+    "secrets.*", "*.secret", "*.secrets", "*.keystore", "*.jks", "*.bks",
+    "keystore.properties", "*.p8", "*.ppk", "*.gpg", "*.kdbx", "*.ovpn",
+    "wg*.conf", "**/wireguard/*.conf",
     "*.pyc", "*.pyo", "*.so", "*.dll", "*.exe", "*.dylib",
 ]
 
