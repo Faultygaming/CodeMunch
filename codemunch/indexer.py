@@ -6,9 +6,8 @@ from pathlib import Path
 from typing import Iterable
 
 from codemunch.db import open_index
-from codemunch.ident import finalize
+from codemunch.langs import detect, extract_file
 from codemunch.paths import FileFilter
-from codemunch.python_extract import extract_python
 
 MAX_FILE_BYTES = 500 * 1024
 MAX_FILES_PER_REPO = 50_000
@@ -95,26 +94,27 @@ class Indexer:
 
     def _index_one(self, conn, rel_path, data, size, mtime_ns, sha):
         """Replace rows for one file."""
+        lang = detect(rel_path, data[:256])
         # Delete prior rows (cascades to symbols/imports via FK)
         conn.execute("DELETE FROM files WHERE path=?", (rel_path,))
         cur = conn.execute(
             "INSERT INTO files (path, size, mtime_ns, sha256, language, indexed_at) "
-            "VALUES (?, ?, ?, ?, 'python', ?)",
-            (rel_path, size, mtime_ns, sha, int(time.time())),
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (rel_path, size, mtime_ns, sha,
+             lang.name if lang else "text", int(time.time())),
         )
         file_id = cur.lastrowid
-        module_qualname = self._module_qualname(rel_path)
-        try:
-            extracted = extract_python(data, module_qualname)
-        except Exception:
-            extracted = {"symbols": [], "imports": []}
-        symbols = _python_symbols(extracted["symbols"], module_qualname)
-        finalize(symbols, module_qualname)
+        extracted = {"symbols": [], "imports": []}
+        if lang is not None:
+            try:
+                extracted = extract_file(lang, data, rel_path)
+            except Exception:
+                pass
 
         # Parents come before children, so parent rows already exist.
         row_ids: list[int] = []
-        for sym in symbols:
-            parent = sym.get("parent")
+        for sym in extracted["symbols"]:
+            parent = sym["parent"]
             cur = conn.execute(
                 "INSERT INTO symbols (file_id, name, path, qualified, ordinal, "
                 "kind, parent_id, start_line, end_line, start_byte, end_byte, "
@@ -125,9 +125,8 @@ class Indexer:
                     sym["ordinal"], sym["kind"],
                     row_ids[parent] if parent is not None else None,
                     sym["start_line"], sym["end_line"],
-                    sym["start_byte"], sym["end_byte"],
-                    sym.get("def_byte", sym["start_byte"]),
-                    sym.get("signature"), sym.get("docstring"),
+                    sym["start_byte"], sym["end_byte"], sym["def_byte"],
+                    sym["signature"], sym["docstring"],
                 ),
             )
             row_ids.append(cur.lastrowid)
@@ -139,27 +138,3 @@ class Indexer:
                 (file_id, imp["module"], imp.get("symbol"),
                  imp.get("alias"), imp["line"]),
             )
-
-    @staticmethod
-    def _module_qualname(rel_path: str) -> str:
-        if rel_path.endswith("/__init__.py"):
-            rel = rel_path[: -len("/__init__.py")]
-        elif rel_path.endswith(".py"):
-            rel = rel_path[: -len(".py")]
-        else:
-            rel = rel_path
-        return rel.replace("/", ".")
-
-
-def _python_symbols(raw: list[dict], module: str) -> list[dict]:
-    """Turn extract_python output into file-local paths and parent indexes."""
-    out = []
-    last_index: dict[str, int] = {}
-    for sym in raw:
-        q = sym["qualified"]
-        path = q[len(module) + 1:] if module and q.startswith(module + ".") else q
-        parent_q = sym.get("parent_qualified")
-        out.append({**sym, "path": path,
-                    "parent": last_index.get(parent_q) if parent_q else None})
-        last_index[q] = len(out) - 1
-    return out
