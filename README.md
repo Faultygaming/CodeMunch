@@ -4,7 +4,8 @@
 
 Token-efficient MCP server for source code retrieval. Returns code at
 **symbol granularity** (function, class, method, constant) instead of full files.
-Indexes Python, Rust, Java and shell; every other text file is searchable.
+Indexes 21 languages (see [Languages](#languages)); every other text file is
+searchable.
 
 Tested on Linux, macOS, and Windows (Python 3.10, 3.12, and 3.14).
 
@@ -16,12 +17,11 @@ files. See [`SECURITY.md`](SECURITY.md) for the full list of features
 deliberately omitted.
 
 **Zero outbound network access** by design and by test (see
-`tests/test_socket_tripwire.py`). Three hard dependencies. Audit-friendly
-package, about 2,300 lines of Python.
+`tests/test_socket_tripwire.py`). Four hard dependencies.
 
 ## Status
 
-- 136 tests; symlink and FIFO tests skip where the OS lacks them
+- Symlink and FIFO tests skip where the OS lacks them
 - Benchmark suite under `bench/` runs against a target repo and reports
   bytes-saved vs full-file baseline (see [Benchmark](#benchmark))
 - Source grep + runtime socket tripwire both confirm zero egress
@@ -97,7 +97,12 @@ syntax and overrides them. The built-in secret list (`.env`, keys,
 credentials) can't be un-ignored.
 
 Binary files (a NUL byte in the first 8 KiB) are skipped. Files over 500 KiB
-are not read; `index_status` lists them.
+are not read; `index_status` lists them. A parse that runs past 0.5 s plus
+2 ms per KiB stops, and the file is indexed as text without symbols.
+`index_status` lists those files and any whose extraction failed under
+`parse_problems`.
+
+### Languages
 
 | Language | Files | Symbols |
 |---|---|---|
@@ -105,6 +110,18 @@ are not read; `index_status` lists them.
 | Rust | `.rs` | functions, methods, structs, unions, enums, traits, impls, modules, consts, statics, type aliases, `macro_rules!`, `use` imports |
 | Java | `.java` | classes, interfaces, enums, records and annotation types at any depth, methods, constructors, `static final` constants, imports |
 | Shell | `.sh`, `.bash`, `.zsh`; `sh`, `bash`, `zsh`, `dash` or `ksh` shebang | functions, UPPER_CASE assignments outside functions, `source` and `.` imports |
+| C | `.c` | functions, prototypes (`declaration`), structs, unions, enums, typedefs, `#define` constants and macros, `#include` imports |
+| C++ | `.cc`, `.cpp`, `.cxx`, `.c++`, `.C`, `.h`, `.H`, `.hh`, `.hpp`, `.hxx`, `.inl`, `.ipp`, `.tpp`; `.h` is read as C++ | as C, plus classes, namespaces, templates; out-of-line `Foo::bar` is method `Foo.bar`; member declarations in a class body are `declaration` |
+| GLSL | `.glsl`, `.vert`, `.frag`, `.comp`, `.geom`, `.tesc`, `.tese` | as C; top-level `uniform`, `in`, `out`, `buffer` and `shared` variables as `declaration`; interface blocks as structs |
+| CMake | `.cmake`, `CMakeLists.txt` | `function()` and `macro()`, `include()` imports |
+| Make | `.mk`, `.mak`, `Makefile`, `makefile`, `GNUmakefile` | rule targets, top-level variables as constants, `include` imports |
+| TypeScript, TSX | `.ts`, `.mts`, `.cts`, `.tsx` | functions (`const f = () =>` too), classes, methods, interfaces, type aliases, enums, namespaces, exported or UPPER_CASE constants, `import` and `require` imports |
+| JavaScript | `.js`, `.mjs`, `.cjs`, `.jsx`; `node` shebang | as TypeScript |
+| Kotlin | `.kt`, `.kts` | classes, interfaces, enum classes, objects and companions, functions, `const` properties, imports; `package` is the qualified-name prefix |
+| Lua | `.lua`; `lua` or `luajit` shebang | functions, `function M.f()` and `M:f()` as `M.f`, UPPER_CASE constants, `require` imports |
+| GDScript | `.gd` | `class_name`, inner classes, functions, signals, constants, enums, `preload` and `load` imports |
+| QML | `.qml` | objects with an `id:`, inline components, properties and signals as `declaration`, functions, `import` lines |
+| PowerShell | `.ps1`, `.psm1`; `pwsh` shebang | functions and filters, classes with methods, enums, `Import-Module`, `using` and dot-source imports |
 | Markdown | `.md`, `.markdown` | ATX and setext headings as `section`, running to the next heading of the same or a higher level; path is the heading chain; headings in fenced code are skipped |
 | Patches | `.patch`, `.diff` | one `patch` per mail, named by `Subject:` without `[PATCH n/m]`; one `patch_file` per `diff --git` section, path is the file path |
 | YAML | `.yml`, `.yaml` | top-level keys as `key`; in `.github/workflows/` and `.gitea/workflows/`, each `jobs.<id>` as `job` |
