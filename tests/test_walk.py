@@ -134,12 +134,12 @@ def test_binary_files_skipped(tmp_path):
 
 
 def test_text_files_stored_with_language(tmp_path):
-    _write(tmp_path, {"README.md": "# Title\n", "conf/app.toml": "a = 1\n",
+    _write(tmp_path, {"notes.txt": "plain\n", "conf/app.ini": "a = 1\n",
                       "run.sh": "f() { :; }\n", "tool": "#!/bin/sh\ng() { :; }\n",
                       "Main.java": "class Main {}\n", "lib.rs": "fn f() {}\n"})
     Indexer(tmp_path).reindex()
     assert _indexed(tmp_path) == {
-        "README.md": "text", "conf/app.toml": "text", "run.sh": "shell",
+        "notes.txt": "text", "conf/app.ini": "text", "run.sh": "shell",
         "tool": "shell", "Main.java": "java", "lib.rs": "rust",
     }
     status = Query(tmp_path).index_status()

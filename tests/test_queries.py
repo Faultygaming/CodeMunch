@@ -6,9 +6,7 @@ from pathlib import Path
 
 import pytest
 
-import codemunch.langs as langs
 from codemunch import server
-from codemunch.engine import Language
 from codemunch.indexer import Indexer, NotARepoError, MAX_FILE_BYTES
 from codemunch.paths import PathGuard
 from codemunch.query import Query
@@ -64,35 +62,6 @@ def test_shell_and_shebang_files(repo):
     assert q.get_file_outline("python/make-report")["language"] == "python"
 
 
-def _notes_extract(source, rel_path):
-    """Test-only plug-in: `#` headings become sections."""
-    lines = source.decode().splitlines(keepends=True)
-    heads = []
-    offset = 0
-    for n, line in enumerate(lines, start=1):
-        if line.startswith("#"):
-            level = len(line) - len(line.lstrip("#"))
-            heads.append((level, line.strip("# \n"), offset, n))
-        offset += len(line.encode())
-    symbols, stack = [], []
-    for i, (level, title, start, n) in enumerate(heads):
-        end_i = next((j for j in range(i + 1, len(heads))
-                      if heads[j][0] <= level), len(heads))
-        end = heads[end_i][2] if end_i < len(heads) else len(source)
-        end_line = heads[end_i][3] - 1 if end_i < len(heads) else len(lines)
-        while stack and symbols[stack[-1]]["level"] >= level:
-            stack.pop()
-        parent = stack[-1] if stack else None
-        path = (symbols[parent]["path"] + "." if parent is not None else "") + title
-        symbols.append({"name": title, "path": path, "kind": "section",
-                        "level": level, "parent": parent,
-                        "start_byte": start, "end_byte": end,
-                        "start_line": n, "end_line": end_line,
-                        "signature": lines[n - 1].strip()})
-        stack.append(len(symbols) - 1)
-    return {"symbols": symbols, "imports": []}
-
-
 NOTES = """\
 # Guide
 ## Setup
@@ -103,21 +72,17 @@ second
 """
 
 
-def test_custom_extractor_duplicate_headings(tmp_path, monkeypatch):
-    extra = Language(name="notes", extensions=(".notes",),
-                     extract=_notes_extract)
-    reg = langs._Registry(langs.all_languages() + [extra])
-    monkeypatch.setattr(langs, "registry", lambda: reg)
+def test_markdown_duplicate_headings(tmp_path):
     (tmp_path / ".git").mkdir()
-    (tmp_path / "guide.notes").write_bytes(NOTES.encode())
+    (tmp_path / "guide.md").write_bytes(NOTES.encode())
     q = Query(tmp_path)
-    outline = q.get_file_outline("guide.notes")
+    outline = q.get_file_outline("guide.md")
     assert [s["id"] for s in outline["symbols"]] == [
-        "guide.notes::Guide", "guide.notes::Guide.Setup",
-        "guide.notes::Guide.Usage", "guide.notes::Guide.Setup#2"]
+        "guide.md::Guide", "guide.md::Guide.Setup",
+        "guide.md::Guide.Usage", "guide.md::Guide.Setup#2"]
     assert _ids(q.get_symbol_source("Setup")) == [
-        "guide.notes::Guide.Setup", "guide.notes::Guide.Setup#2"]
-    second = q.get_symbol_source("guide.notes::Guide.Setup#2")
+        "guide.md::Guide.Setup", "guide.md::Guide.Setup#2"]
+    second = q.get_symbol_source("guide.md::Guide.Setup#2")
     assert second["source"] == "## Setup\nsecond\n"
 
 

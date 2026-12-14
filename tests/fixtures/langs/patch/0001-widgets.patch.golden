@@ -1,0 +1,6 @@
+patch Add a widget counter and a long subject line that wraps
+patch_file src/counter.py
+patch_file docs/old.txt
+patch Rename the shelf module
+patch_file src/rack.py
+patch_file src/counter.py#2

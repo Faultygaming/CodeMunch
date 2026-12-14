@@ -105,6 +105,10 @@ are not read; `index_status` lists them.
 | Rust | `.rs` | functions, methods, structs, unions, enums, traits, impls, modules, consts, statics, type aliases, `macro_rules!`, `use` imports |
 | Java | `.java` | classes, interfaces, enums, records and annotation types at any depth, methods, constructors, `static final` constants, imports |
 | Shell | `.sh`, `.bash`, `.zsh`; `sh`, `bash`, `zsh`, `dash` or `ksh` shebang | functions, UPPER_CASE assignments outside functions, `source` and `.` imports |
+| Markdown | `.md`, `.markdown` | ATX and setext headings as `section`, running to the next heading of the same or a higher level; path is the heading chain; headings in fenced code are skipped |
+| Patches | `.patch`, `.diff` | one `patch` per mail, named by `Subject:` without `[PATCH n/m]`; one `patch_file` per `diff --git` section, path is the file path |
+| YAML | `.yml`, `.yaml` | top-level keys as `key`; in `.github/workflows/` and `.gitea/workflows/`, each `jobs.<id>` as `job` |
+| TOML | `.toml` | `[table]` and `[[array]]` headers as `key` |
 | Other text | any other non-binary file | none; `find_references` searches them |
 
 A shebang counts only for files whose extension no language claims, such as

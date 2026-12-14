@@ -1,0 +1,11 @@
+# Top comment
+version: "3"
+services:
+  lamp:
+    image: example/lamp
+"quoted key": 1
+jobs:
+  not-a-workflow: true
+---
+second_doc:
+  nested: 1

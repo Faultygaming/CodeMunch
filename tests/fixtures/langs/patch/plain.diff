@@ -1,0 +1,14 @@
+diff --git a/Makefile b/Makefile
+index 6666666..7777777 100644
+--- a/Makefile
++++ b/Makefile
+@@ -1 +1 @@
+-all: one
++all: two
+diff --git a/with space.txt b/with space.txt
+index 8888888..9999999 100644
+--- a/with space.txt	
++++ b/with space.txt	
+@@ -1 +1 @@
+-x
++y

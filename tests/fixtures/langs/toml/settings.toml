@@ -1,0 +1,17 @@
+title = "lantern"
+
+[server]
+port = 8080
+
+# transport layer
+[server.tls]
+enabled = true
+
+[[plugins]]
+name = "one"
+
+[[plugins]]
+name = "two"
+
+["dotted.name"]
+value = 1

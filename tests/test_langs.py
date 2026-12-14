@@ -127,3 +127,64 @@ def test_python_details():
     assert syms["Report.title#2"]["parent"] == list(syms).index("Report")
     assert syms["PAGE_SIZE"]["signature"] == "PAGE_SIZE = 20"
     assert syms["render"]["qualified"] == "report.render"
+
+
+def test_markdown_details():
+    syms, _ = _by_path("markdown/handbook.md")
+    data = (LANGS / "markdown/handbook.md").read_bytes()
+    parts = syms["Lantern handbook.Moving parts"]
+    assert parts["signature"] == "Moving parts"
+    assert parts["parent"] == list(syms).index("Lantern handbook")
+    wick = syms["Lantern handbook.Moving parts.Wick trimming"]
+    assert wick["signature"] == "### Wick `trimming` ###"
+    body = data[wick["start_byte"]:wick["end_byte"]].decode()
+    assert "also not a heading" in body and body.endswith("~~~\n")
+    top = syms["Lantern handbook"]
+    assert data[top["end_byte"]:] == b"\n" + data[syms["Appendix"]["start_byte"]:]
+    assert syms["Appendix.Glossary of terms"]["name"] == "Glossary of terms"
+
+
+def test_patch_details():
+    syms, _ = _by_path("patch/0001-widgets.patch")
+    first = syms["Add a widget counter and a long subject line that wraps"]
+    assert first["docstring"] == "Counts widgets per shelf.\n\nSecond paragraph."
+    assert first["start_line"] == 1
+    assert first["signature"].startswith("Subject: [PATCH v2 1/2]")
+    data = (LANGS / "patch/0001-widgets.patch").read_bytes()
+    old = syms["docs/old.txt"]
+    # The hunk's "-- " line stays; the mail signature after it does not.
+    assert data[old["start_byte"]:old["end_byte"]].endswith(b"@@\n-- \n")
+    assert syms["src/counter.py#2"]["start_line"] == 45
+    plain, _ = _by_path("patch/plain.diff")
+    assert list(plain) == ["Makefile", "with space.txt"]
+
+
+def test_workflow_jobs():
+    src = b"on: push\njobs:\n  build:\n    runs-on: x\n  'lint':\n    steps: []\n"
+    for rel in (".github/workflows/ci.yml", "sub/.gitea/workflows/check.yaml"):
+        out = extract_file(detect(rel), src, rel)
+        assert _golden_lines(out["symbols"]) == [
+            "key on", "key jobs", "job jobs.build", "job jobs.lint"]
+        assert out["symbols"][2]["parent"] == 1
+    out = extract_file(detect("ci.yml"), src, "ci.yml")
+    assert _golden_lines(out["symbols"]) == ["key on", "key jobs"]
+
+
+def test_workflow_jobs_indexed(tmp_path):
+    from codemunch.query import Query
+    (tmp_path / ".git").mkdir()
+    wf = tmp_path / ".github" / "workflows"
+    wf.mkdir(parents=True)
+    (wf / "ci.yml").write_text("jobs:\n  package-lamp:\n    runs-on: x\n")
+    found = Query(tmp_path).get_symbol_source("package-lamp")
+    assert found["id"] == ".github/workflows/ci.yml::jobs.package-lamp"
+    assert found["kind"] == "job"
+
+
+def test_toml_details():
+    syms, _ = _by_path("toml/settings.toml")
+    assert syms["server.tls"]["name"] == "tls"
+    assert syms["server.tls"]["parent"] is None
+    assert syms["server.tls"]["signature"] == "[server.tls]"
+    assert syms["plugins#2"]["signature"] == "[[plugins]]"
+    assert syms["dotted.name"]["name"] == "dotted.name"
