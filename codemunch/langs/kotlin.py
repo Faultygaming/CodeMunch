@@ -128,9 +128,9 @@ def _swallowed_doc(root, symbols) -> None:
 
 
 def extract(source: bytes, rel_path: str) -> dict:
-    out = engine.extract("kotlin", SPEC, source, rel_path)
-    root = engine.parser_for("kotlin").parse(source).root_node
-    _swallowed_doc(root, out["symbols"])
+    tree = engine.parse("kotlin", source)
+    out = engine.extract("kotlin", SPEC, source, rel_path, tree)
+    _swallowed_doc(tree.root_node, out["symbols"])
     return out
 
 

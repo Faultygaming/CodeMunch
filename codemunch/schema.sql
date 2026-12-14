@@ -5,7 +5,11 @@ CREATE TABLE IF NOT EXISTS files (
     mtime_ns   INTEGER NOT NULL,
     sha256     TEXT NOT NULL,
     language   TEXT NOT NULL,
-    indexed_at INTEGER NOT NULL
+    indexed_at INTEGER NOT NULL,
+    -- ok, or why the file has no symbols: parse_timeout, parse_failed;
+    -- too_deep keeps the symbols above the nesting limit.
+    status     TEXT NOT NULL DEFAULT 'ok',
+    detail     TEXT
 );
 
 -- Files the walker kept but did not read (reason: too_big).

@@ -1,10 +1,11 @@
 """Tree-sitter-based Python symbol extraction."""
 from __future__ import annotations
 from typing import TypedDict
-from tree_sitter_language_pack import get_language, get_parser
+from tree_sitter_language_pack import get_language
+
+from codemunch.engine import parse
 
 _LANGUAGE = get_language("python")
-_PARSER = get_parser("python")
 
 
 class Symbol(TypedDict, total=False):
@@ -266,7 +267,7 @@ def extract_python(source: bytes, module_qualname: str) -> dict:
     module_qualname is the dotted path (e.g. 'pkg.core') used to build
     qualified names. The caller computes it from the file path.
     """
-    tree = _PARSER.parse(source)
+    tree = parse("python", source)
     symbols: list[Symbol] = []
     imports: list[Import] = []
     _walk(source, tree.root_node, module_qualname, parent_qualified=None,

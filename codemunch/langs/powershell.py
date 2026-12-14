@@ -90,9 +90,9 @@ SPEC = Spec(
 
 
 def extract(source: bytes, rel_path: str) -> dict:
-    out = engine.extract("powershell", SPEC, source, rel_path)
-    out["imports"] = _imports(
-        engine.parser_for("powershell").parse(source).root_node)
+    tree = engine.parse("powershell", source)
+    out = engine.extract("powershell", SPEC, source, rel_path, tree)
+    out["imports"] = _imports(tree.root_node)
     for sym in out["symbols"]:
         doc = sym["docstring"]
         if doc and doc.endswith("#>"):

@@ -6,6 +6,8 @@ into container bodies (classes, impls, modules) and never into
 function bodies.
 """
 from __future__ import annotations
+import time
+from bisect import bisect_left
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Callable, Mapping, Sequence, Union
@@ -19,6 +21,17 @@ METHOD_PARENTS = frozenset({
 })
 SIGNATURE_MAX = 300
 DOC_MAX = 500
+# Nesting levels the walker descends before it stops; deeper members
+# are dropped and the file is marked "too_deep".
+MAX_DEPTH = 200
+# Parse time limit per file: PARSE_BASE_S plus PARSE_PER_KIB_S per KiB.
+# Kotlin and Lua error recovery grows much faster than linear on text
+# the grammar can't read; a file over the limit is indexed as text.
+PARSE_BASE_S = 0.5
+PARSE_PER_KIB_S = 0.002
+# A tree parsed through a callable calls it again for every node.text,
+# and each call copies a chunk; small chunks keep that cheap.
+_CHUNK = 512
 
 NameFn = Callable[[object, bytes], Union[str, Sequence[str], None]]
 KindFn = Callable[[object, Union[str, None]], Union[str, None]]
@@ -74,9 +87,43 @@ class Spec:
     prefix: Union[Callable[[object, bytes, str], Union[str, None]], None] = None
 
 
+class ParseTimeout(Exception):
+    """The parser ran past the file's time limit."""
+
+
 @lru_cache(maxsize=None)
 def parser_for(grammar: str):
     return get_parser(grammar)
+
+
+def parse(grammar: str, source: bytes):
+    """Parse source with a time limit; raises ParseTimeout past it.
+
+    py-tree-sitter only calls the progress callback when it reads
+    through a callable, not from a bytes object.
+    """
+    parser = parser_for(grammar)
+    limit = PARSE_BASE_S + PARSE_PER_KIB_S * len(source) / 1024
+    deadline = time.monotonic() + limit
+    expired = False
+
+    def progress(_offset, _has_error):
+        nonlocal expired
+        expired = time.monotonic() > deadline
+        return expired
+
+    try:
+        tree = parser.parse(lambda offset, _point: source[offset:offset + _CHUNK],
+                            progress_callback=progress)
+    except ValueError:
+        if not expired:
+            raise
+        tree = None
+    if tree is None or expired:
+        # A halted parser resumes the old parse on its next call.
+        parser.reset()
+        raise ParseTimeout(f"{grammar} parse over {limit:.2f}s")
+    return tree
 
 
 def text_of(node) -> str:
@@ -92,6 +139,21 @@ def signature(source: bytes, start: int, body_start: int | None,
         raw = source[start:end].split(b"\n", 1)[0]
     sig = " ".join(raw.decode("utf-8", errors="replace").split())
     return sig[:SIGNATURE_MAX] or None
+
+
+class LineIndex:
+    """1-based line numbers for byte offsets, by bisect over newlines."""
+
+    def __init__(self, source: bytes):
+        self._nl = []
+        i = source.find(b"\n")
+        while i != -1:
+            self._nl.append(i)
+            i = source.find(b"\n", i + 1)
+
+    def line_of(self, offset: int) -> int:
+        """Line holding byte offset: newlines before it, plus one."""
+        return bisect_left(self._nl, offset) + 1
 
 
 def _end_row(node) -> int:
@@ -132,8 +194,27 @@ class _Walker:
         self.src = source
         self.symbols: list[dict] = []
         self.imports: list[dict] = []
+        self.too_deep = False
 
-    def visit(self, node, parent: int | None, path: tuple) -> None:
+    def children(self, holder, parent: int | None, path: tuple,
+                 depth: int = 0, place=None) -> None:
+        """Visit the named children of holder.
+
+        place is (siblings, index) of the outermost wrapper the
+        children sit in, or None. Leading attributes and doc comments
+        are found by walking back through that list: tree-sitter's
+        parent and prev_sibling cost O(siblings) on unbalanced trees.
+        """
+        if depth > MAX_DEPTH:
+            self.too_deep = True
+            return
+        kids = holder.children
+        for i, c in enumerate(kids):
+            if c.is_named:
+                self.visit(c, parent, path, depth, place or (kids, i))
+
+    def visit(self, node, parent: int | None, path: tuple, depth: int = 0,
+              place=None) -> None:
         spec = self.spec
         t = node.type
         handler = spec.imports.get(t)
@@ -141,15 +222,13 @@ class _Walker:
             self.imports.extend(handler(node, self.src))
             return
         if t in spec.wrappers:
-            for c in node.named_children:
-                self.visit(c, parent, path)
+            self.children(node, parent, path, depth + 1, place)
             return
         if t in spec.transparent:
             field_name = spec.transparent[t]
             holder = node.child_by_field_name(field_name) if field_name else node
             if holder is not None:
-                for c in holder.named_children:
-                    self.visit(c, parent, path)
+                self.children(holder, parent, path, depth + 1)
             return
         rule = spec.symbols.get(t)
         if rule is None:
@@ -168,10 +247,10 @@ class _Walker:
         if kind == "function" and parent_kind in METHOD_PARENTS:
             kind = "method"
 
-        outer = node
-        while outer.parent is not None and outer.parent.type in spec.wrappers:
-            outer = outer.parent
-        first, doc = self._leading(outer)
+        if place is None:
+            place = ([node], 0)
+        outer = place[0][place[1]]
+        first, doc = self._leading(*place)
         if callable(rule.body):
             body = rule.body(node)
         else:
@@ -194,8 +273,7 @@ class _Walker:
             "docstring": doc,
         })
         if rule.container and body is not None:
-            for c in body.named_children:
-                self.visit(c, idx, full_path)
+            self.children(body, idx, full_path, depth + 1)
 
     def _is_doc(self, node) -> bool:
         text = text_of(node)
@@ -204,45 +282,55 @@ class _Walker:
         prefixes = self.spec.doc_prefixes
         return not prefixes or text.startswith(tuple(prefixes))
 
-    def _leading(self, node):
-        """Walk up over attributes and adjacent doc comments."""
+    def _leading(self, kids, i):
+        """Walk back from kids[i] over attributes and adjacent doc comments."""
         spec = self.spec
-        first = node
+        first = cur = kids[i]
         docs = []
-        cur = node
         while True:
-            prev = cur.prev_named_sibling
-            if prev is None:
+            j = i - 1
+            while j >= 0 and not kids[j].is_named:
+                j -= 1
+            if j < 0:
                 break
+            prev = kids[j]
             if prev.type in spec.leading:
                 first = cur = prev
+                i = j
                 continue
+            # A comment that follows code on its own line is not a doc.
+            trailing = j > 0 and _end_row(kids[j - 1]) == prev.start_point.row
             if (prev.type in spec.comments and self._is_doc(prev)
                     and _end_row(prev) >= cur.start_point.row - 1
-                    and not self._trailing(prev)):
+                    and not trailing):
                 docs.append(prev)
                 first = cur = prev
+                i = j
                 continue
             break
         docs.reverse()
         return first, _clean_doc(docs, spec.doc_prefixes) if docs else None
 
-    @staticmethod
-    def _trailing(comment) -> bool:
-        """True for a comment that follows code on the same line."""
-        before = comment.prev_sibling
-        return before is not None and _end_row(before) == comment.start_point.row
 
+def extract(grammar: str, spec: Spec, source: bytes, rel_path: str,
+            tree=None) -> dict:
+    """Symbols, imports and prefix for one file.
 
-def extract(grammar: str, spec: Spec, source: bytes, rel_path: str) -> dict:
-    tree = parser_for(grammar).parse(source)
+    Pass tree when the caller already parsed the source for its own
+    passes, so the file is parsed once. "too_deep" is set when nesting
+    past MAX_DEPTH was cut off.
+    """
+    if tree is None:
+        tree = parse(grammar, source)
     root = tree.root_node
     walker = _Walker(spec, source)
-    for child in root.named_children:
-        walker.visit(child, None, ())
+    walker.children(root, None, ())
     prefix = spec.prefix(root, source, rel_path) if spec.prefix else None
-    return {"symbols": walker.symbols, "imports": walker.imports,
-            "prefix": prefix}
+    out = {"symbols": walker.symbols, "imports": walker.imports,
+           "prefix": prefix}
+    if walker.too_deep:
+        out["too_deep"] = True
+    return out
 
 
 @dataclass(frozen=True)

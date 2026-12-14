@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Iterator
 
 from codemunch.db import index_path, open_index
+from codemunch.engine import ParseTimeout
 from codemunch.langs import detect, extract_file
 from codemunch.paths import FileFilter
 
@@ -253,21 +254,28 @@ class Indexer:
     def _index_one(self, conn, rel_path, data, size, mtime_ns, sha):
         """Replace rows for one file."""
         lang = detect(rel_path, data[:SNIFF_BYTES])
-        # Delete prior rows (cascades to symbols/imports via FK)
-        conn.execute("DELETE FROM files WHERE path=?", (rel_path,))
-        cur = conn.execute(
-            "INSERT INTO files (path, size, mtime_ns, sha256, language, indexed_at) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (rel_path, size, mtime_ns, sha,
-             lang.name if lang else "text", int(time.time())),
-        )
-        file_id = cur.lastrowid
         extracted = {"symbols": [], "imports": []}
+        status, detail = "ok", None
         if lang is not None:
             try:
                 extracted = extract_file(lang, data, rel_path)
-            except Exception:
-                pass
+            except ParseTimeout as e:
+                status, detail = "parse_timeout", str(e)
+            except Exception as e:
+                # One bad file must not stop the run; index_status lists it.
+                status, detail = "parse_failed", f"{type(e).__name__}: {e}"[:200]
+            else:
+                if extracted.get("too_deep"):
+                    status = "too_deep"
+        # Delete prior rows (cascades to symbols/imports via FK)
+        conn.execute("DELETE FROM files WHERE path=?", (rel_path,))
+        cur = conn.execute(
+            "INSERT INTO files (path, size, mtime_ns, sha256, language, "
+            "indexed_at, status, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (rel_path, size, mtime_ns, sha,
+             lang.name if lang else "text", int(time.time()), status, detail),
+        )
+        file_id = cur.lastrowid
 
         # Parents come before children, so parent rows already exist.
         row_ids: list[int] = []

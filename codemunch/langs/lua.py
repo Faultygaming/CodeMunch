@@ -101,9 +101,9 @@ SPEC = Spec(
 
 
 def extract(source: bytes, rel_path: str) -> dict:
-    out = engine.extract("lua", SPEC, source, rel_path)
-    root = engine.parser_for("lua").parse(source).root_node
-    out["imports"] = _requires(root)
+    tree = engine.parse("lua", source)
+    out = engine.extract("lua", SPEC, source, rel_path, tree)
+    out["imports"] = _requires(tree.root_node)
     for sym in out["symbols"]:
         doc = sym["docstring"]
         if doc and doc.startswith("[") and doc.rstrip().endswith("]]"):

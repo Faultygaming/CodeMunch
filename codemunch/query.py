@@ -138,10 +138,23 @@ class Query:
                 "SELECT count(*) FROM skipped_files").fetchone()
             big = [{"file": r[0], "size": r[1]} for r in conn.execute(
                 "SELECT path, size FROM skipped_files ORDER BY path LIMIT 20")]
-            return {"file_count": fc, "symbol_count": sc,
-                    "indexed_at": at or 0, "db_path": str(self.db_path),
-                    "languages": languages,
-                    "too_big": {"count": big_count, "files": big}}
+            out = {"file_count": fc, "symbol_count": sc,
+                   "indexed_at": at or 0, "db_path": str(self.db_path),
+                   "languages": languages,
+                   "too_big": {"count": big_count, "files": big}}
+            (bad_count,) = conn.execute(
+                "SELECT count(*) FROM files WHERE status != 'ok'").fetchone()
+            if bad_count:
+                out["parse_problems"] = {
+                    "count": bad_count,
+                    "by_status": dict(conn.execute(
+                        "SELECT status, count(*) FROM files WHERE status != 'ok' "
+                        "GROUP BY status ORDER BY status")),
+                    "files": [{"file": r[0], "status": r[1], "detail": r[2]}
+                              for r in conn.execute(
+                                  "SELECT path, status, detail FROM files "
+                                  "WHERE status != 'ok' ORDER BY path LIMIT 20")]}
+            return out
         finally:
             conn.close()
 

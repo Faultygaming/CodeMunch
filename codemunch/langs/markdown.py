@@ -9,7 +9,7 @@ Names have inline markup stripped so notes can match them to symbols.
 from __future__ import annotations
 import re
 
-from codemunch.engine import Language, parser_for, signature
+from codemunch.engine import Language, LineIndex, parse, signature
 
 _SETEXT_LEVEL = {"setext_h1_underline": 1, "setext_h2_underline": 2}
 _CLOSING = re.compile(r"(?:^|\s+)#+\s*$")
@@ -66,19 +66,28 @@ def _trim_end(source: bytes, start: int, end: int) -> int:
 
 def extract(source: bytes, rel_path: str) -> dict:
     found: list = []
-    _headings(parser_for("markdown").parse(source).root_node, found)
+    _headings(parse("markdown", source).root_node, found)
     heads = []
     for level, raw, node in found:
         name = strip_markup(raw.decode("utf-8", errors="replace"))
         if name:
             heads.append((level, name, node))
+    # Each section ends where the next heading of the same or a higher
+    # level starts; one backward pass with a stack finds all of them.
+    ends = [len(source)] * len(heads)
+    open_heads: list[int] = []
+    for i in range(len(heads) - 1, -1, -1):
+        while open_heads and heads[open_heads[-1]][0] > heads[i][0]:
+            open_heads.pop()
+        if open_heads:
+            ends[i] = heads[open_heads[-1]][2].start_byte
+        open_heads.append(i)
+    lines = LineIndex(source)
     symbols: list[dict] = []
     stack: list[int] = []
     for i, (level, name, node) in enumerate(heads):
-        nxt = next((h for h in heads[i + 1:] if h[0] <= level), None)
         start = node.start_byte
-        end = _trim_end(source, start,
-                        nxt[2].start_byte if nxt else len(source))
+        end = _trim_end(source, start, ends[i])
         while stack and symbols[stack[-1]]["level"] >= level:
             stack.pop()
         parent = stack[-1] if stack else None
@@ -88,7 +97,7 @@ def extract(source: bytes, rel_path: str) -> dict:
             "level": level, "parent": parent,
             "start_byte": start, "end_byte": end, "def_byte": start,
             "start_line": node.start_point.row + 1,
-            "end_line": source.count(b"\n", 0, end - 1) + 1,
+            "end_line": lines.line_of(end - 1),
             "signature": signature(source, start, None, end),
         })
         stack.append(len(symbols) - 1)

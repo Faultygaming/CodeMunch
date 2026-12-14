@@ -207,9 +207,9 @@ SPEC = Spec(
 
 def extractor(grammar: str):
     def extract(source: bytes, rel_path: str) -> dict:
-        out = engine.extract(grammar, SPEC, source, rel_path)
-        root = engine.parser_for(grammar).parse(source).root_node
-        out["imports"].extend(_requires(root))
+        tree = engine.parse(grammar, source)
+        out = engine.extract(grammar, SPEC, source, rel_path, tree)
+        out["imports"].extend(_requires(tree.root_node))
         out["imports"].sort(key=lambda i: i["line"])
         return out
     return extract

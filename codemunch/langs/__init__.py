@@ -135,4 +135,7 @@ def extract_file(lang: Language, source: bytes, rel_path: str) -> dict:
         sym.setdefault("docstring", None)
         sym.setdefault("parent", None)
     finalize(symbols, raw.get("prefix"))
-    return {"symbols": symbols, "imports": raw.get("imports", [])}
+    out = {"symbols": symbols, "imports": raw.get("imports", [])}
+    if raw.get("too_deep"):
+        out["too_deep"] = True
+    return out

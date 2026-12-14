@@ -7,7 +7,7 @@ depends on the file's path, so this is a custom extractor.
 from __future__ import annotations
 import re
 
-from codemunch.engine import Language, parser_for, signature
+from codemunch.engine import Language, parse, signature
 
 _WORKFLOW = re.compile(r"(?:^|/)\.(?:github|gitea)/workflows/[^/]+$")
 
@@ -51,7 +51,7 @@ def _symbol(source, pair, name, path, kind, parent) -> dict:
 
 def extract(source: bytes, rel_path: str) -> dict:
     workflow = bool(_WORKFLOW.search(rel_path))
-    root = parser_for("yaml").parse(source).root_node
+    root = parse("yaml", source).root_node
     symbols: list[dict] = []
     for doc in root.named_children:
         top = _mapping(doc)

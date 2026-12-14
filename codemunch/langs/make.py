@@ -64,10 +64,9 @@ SPEC = Spec(
     imports={"include_directive": _include},
 )
 
-def _rule_info(source: bytes) -> dict:
+def _rule_info(root) -> dict:
     """Rule start byte -> (extra target names, end of its own lines)."""
     info = {}
-    root = engine.parser_for("make").parse(source).root_node
     stack = [root]
     while stack:
         node = stack.pop()
@@ -86,8 +85,10 @@ def _rule_info(source: bytes) -> dict:
 
 
 def _extract(source: bytes, rel_path: str) -> dict:
-    out = engine.extract("make", SPEC, source, rel_path)
-    info = _rule_info(source)
+    tree = engine.parse("make", source)
+    out = engine.extract("make", SPEC, source, rel_path, tree)
+    info = _rule_info(tree.root_node)
+    lines = engine.LineIndex(source)
     symbols: list[dict] = []
     for sym in out["symbols"]:
         parent = sym["parent"]
@@ -99,7 +100,7 @@ def _extract(source: bytes, rel_path: str) -> dict:
         # Make nodes end after trailing blank lines; drop them.
         end = sym["def_byte"] + len(source[sym["def_byte"]:end].rstrip())
         sym["end_byte"] = end
-        sym["end_line"] = source.count(b"\n", 0, end) + 1
+        sym["end_line"] = lines.line_of(end)
         symbols.append(sym)
         for name in extra:
             symbols.append(dict(sym, name=name, path=name))

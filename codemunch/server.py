@@ -62,8 +62,10 @@ def build_tools() -> list[Tool]:
         Tool(name="index_status",
              description=(
                  "Index status for repo: file_count, symbol_count, files per "
-                 "language, indexed_at, db_path, and files skipped as too "
-                 "big (first 20)."),
+                 "language, indexed_at, db_path, files skipped as too big "
+                 "(first 20), and parse_problems: files indexed without "
+                 "symbols because the parse timed out or failed, or with "
+                 "nesting cut off (too_deep)."),
              inputSchema={
                  "type": "object",
                  "properties": {"path": {"type": "string"}},

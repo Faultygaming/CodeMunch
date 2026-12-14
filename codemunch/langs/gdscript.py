@@ -52,8 +52,9 @@ SPEC = Spec(
 
 
 def extract(source: bytes, rel_path: str) -> dict:
-    out = engine.extract("gdscript", SPEC, source, rel_path)
-    out["imports"] = _loads(engine.parser_for("gdscript").parse(source).root_node)
+    tree = engine.parse("gdscript", source)
+    out = engine.extract("gdscript", SPEC, source, rel_path, tree)
+    out["imports"] = _loads(tree.root_node)
     return out
 
 
