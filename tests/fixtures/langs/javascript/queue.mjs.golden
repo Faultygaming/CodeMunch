@@ -1,0 +1,8 @@
+constant QUEUE_LIMIT
+class Queue
+method Queue.create
+method Queue.push
+method Queue.#drain
+function drainAll
+function later
+function legacy

@@ -1,0 +1,5 @@
+interface PanelProps
+function Panel
+function Badge
+class Frame
+method Frame.render

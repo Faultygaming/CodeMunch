@@ -1,0 +1,15 @@
+class Hero
+declaration defeated
+declaration healed
+constant SPEED
+constant Projectile
+enum Stance
+function _init
+function _physics_process
+function sync_health
+function spawn
+class Shield
+constant Shield.MAX_CHARGE
+method Shield.absorb
+class Shield.Shard
+method Shield.Shard.glint

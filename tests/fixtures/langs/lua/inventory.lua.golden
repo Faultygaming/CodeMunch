@@ -1,0 +1,9 @@
+constant MAX_SLOTS
+constant DEFAULT_WEIGHT
+function Inventory.new
+method Inventory.add
+method Inventory.weight
+function clamp
+function Inventory.serialize
+function log
+function describe
