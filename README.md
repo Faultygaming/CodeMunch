@@ -137,7 +137,7 @@ with the same path in that file: Rust `#[cfg]` twins, Java overloads,
 name; `::` reads as `.`. When more than one symbol matches, the result is
 `{"ambiguous": true, "count": N, "matches": [...]}` with up to 20 ids to
 retry. Pass `file` to narrow the search. Outside an exact id, a code
-symbol wins over a Markdown section with the same name.
+symbol wins over a Markdown section or patch with the same name.
 
 ### Notes
 

@@ -236,6 +236,7 @@ Keeps the flame steady.
 - `ignite()` needs a lit match.
 - `dim` lowers the output; see `Burner.dim`.
 - ignite without ticks is not a note.
+- `start` then ignite then `stop` is not one either.
 
 ### Tuning
 
@@ -269,12 +270,27 @@ def test_notes_for_class(notes_repo):
     assert q.get_symbol_source("Tuning")["kind"] == "section"
 
 
+def test_code_beats_sections_and_patches(tmp_path):
+    (tmp_path / ".git").mkdir()
+    (tmp_path / "wick.rs").write_text("pub struct Wick;\n")
+    (tmp_path / "notes.md").write_text("## Wick\n\nTrim it.\n")
+    (tmp_path / "0001.patch").write_text(
+        "From 1234567 Mon Sep 17 00:00:00 2001\n"
+        "Subject: [PATCH] Shorten the Wick\n\nBody.\n")
+    q = Query(tmp_path)
+    res = q.get_symbol_source("Wick")
+    assert res["id"] == "wick.rs::Wick"
+    assert res["notes"] == ["notes.md::Wick"]
+    assert q.get_symbol_source("Trim", file="notes.md") is None
+    assert q.get_symbol_source("Wick", file="notes.md")["kind"] == "section"
+
+
 def test_notes_for_method(notes_repo):
     q = Query(notes_repo)
     sec = "docs/notes.md::Maintainer notes.Burner"
     assert q.get_symbol_source("Burner.ignite")["notes"] == [
         {"id": sec, "line": 6, "text": "- `ignite()` needs a lit match."},
-        {"id": sec, "line": 12, "text": "Call `ignite` once per start."}]
+        {"id": sec, "line": 13, "text": "Call `ignite` once per start."}]
     assert [n["line"] for n in q.get_symbol_source("Burner.dim")["notes"]] == [7]
 
 
@@ -284,7 +300,7 @@ def test_notes_follow_edited_markdown(notes_repo):
     md = notes_repo / "docs" / "notes.md"
     md.write_text("# Intro\n\n" + BURNER_NOTES)
     notes = q.get_symbol_source("Burner.ignite")["notes"]
-    assert [n["line"] for n in notes] == [8, 14]
+    assert [n["line"] for n in notes] == [8, 15]
 
 
 def test_context_bundle_note_text(notes_repo):

@@ -15,6 +15,8 @@ HARD_LIMIT = 500
 MAX_AMBIGUOUS = 20
 NOTES_MAX = 4096  # bytes of note text in a context bundle
 MAX_NOTES = 20
+_DOC_KINDS = ("section", "patch")
+_CODE_SPAN = re.compile(r"`([^`\n]+)`")
 
 _SYM_COLS = (
     "s.id, s.name, s.path, s.ordinal, s.qualified, s.kind, f.path, "
@@ -172,8 +174,9 @@ class Query:
         Order: exact id, exact qualified name, then a dot- or
         space-bounded suffix of the path or qualified name. The first
         step with any match wins; the caller handles several matches.
-        Outside an exact id, code symbols beat Markdown sections, since
-        notes give sections the names of the classes they describe.
+        Outside an exact id, code symbols beat Markdown sections and
+        patches, since notes give sections the names of the classes they
+        describe and patch subjects often end in one.
         """
         text = text.strip()
         file = _norm_file(file)
@@ -203,9 +206,12 @@ class Query:
             f"SELECT {_SYM_COLS} FROM symbols s JOIN files f ON s.file_id = f.id "
             f"WHERE s.qualified = :t{where_file}{order}", params,
         ).fetchall()
-        # Only sections (or nothing) matched exactly: a code symbol with
-        # the same name further down still wins.
-        if all(r[5] == "section" for r in rows):
+        code = [r for r in rows if r[5] not in _DOC_KINDS]
+        if code:
+            rows = code
+        else:
+            # Only docs (or nothing) matched exactly: a code symbol with
+            # the same name further down still wins.
             exact = rows
             rows = conn.execute(
                 f"SELECT {_SYM_COLS} FROM symbols s JOIN files f ON s.file_id = f.id "
@@ -216,7 +222,7 @@ class Query:
                 "      AND substr(s.qualified, -:n - 1, 1) IN ('.', ' ')))"
                 f"{where_file}{order}", params,
             ).fetchall()
-            code = [r for r in rows if r[5] != "section"]
+            code = [r for r in rows if r[5] not in _DOC_KINDS]
             rows = code or exact or rows
         return [_sym_row(r) for r in rows]
 
@@ -308,14 +314,13 @@ class Query:
             conn.close()
         if method is None:
             return ids
-        mention = re.compile(
-            r"`[^`\n]*(?<!\w)" + re.escape(method) + r"(?!\w)[^`\n]*`")
+        word = _word(method)
         lines = []
         for sid in ids:
             sec = self.get_symbol_source(sid) or {}
             for n, line in enumerate(sec.get("source", "").splitlines(),
                                      start=sec.get("start_line", 0)):
-                if mention.search(line):
+                if any(word.search(span) for span in _CODE_SPAN.findall(line)):
                     lines.append({"id": sid, "line": n, "text": line.strip()})
         return lines
 
