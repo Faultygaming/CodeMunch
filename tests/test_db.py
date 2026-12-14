@@ -68,3 +68,16 @@ def test_old_schema_is_replaced(tmp_path):
         "SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]
     assert version == str(SCHEMA_VERSION)
     conn.close()
+
+
+def test_every_foreign_key_column_is_indexed(tmp_path):
+    # An unindexed FK child column makes each cascaded delete a table scan.
+    conn = open_index(tmp_path / "idx.db")
+    for table in ("symbols", "imports"):
+        fks = {r[3] for r in conn.execute(f"PRAGMA foreign_key_list({table})")}
+        leading = set()
+        for idx in conn.execute(f"PRAGMA index_list({table})").fetchall():
+            cols = conn.execute(f"PRAGMA index_info({idx[1]})").fetchall()
+            leading.add(min(cols)[2])
+        assert fks <= leading, (table, fks - leading)
+    conn.close()

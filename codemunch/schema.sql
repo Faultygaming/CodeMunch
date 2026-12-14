@@ -52,6 +52,8 @@ CREATE INDEX IF NOT EXISTS idx_symbols_name      ON symbols(name);
 CREATE INDEX IF NOT EXISTS idx_symbols_path      ON symbols(path);
 CREATE INDEX IF NOT EXISTS idx_symbols_qualified ON symbols(qualified);
 CREATE INDEX IF NOT EXISTS idx_symbols_file      ON symbols(file_id, path, ordinal);
+-- Without it every cascaded symbol delete scans the table for children.
+CREATE INDEX IF NOT EXISTS idx_symbols_parent    ON symbols(parent_id);
 CREATE INDEX IF NOT EXISTS idx_imports_module    ON imports(module);
 CREATE INDEX IF NOT EXISTS idx_imports_file      ON imports(file_id);
 
