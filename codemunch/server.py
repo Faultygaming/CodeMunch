@@ -27,6 +27,20 @@ def _safe_repo(path: str) -> Path:
     return _GUARD.resolve_safe(path)
 
 
+_KINDS = (
+    "Kinds: function, method, class, struct, enum, interface, trait, impl, "
+    "module, namespace, object, record, constant, type, macro, declaration, "
+    "section, patch, patch_file, job, key."
+)
+_IDS = (
+    "symbol: an id `<file>::<path>` (with `#<n>` for the n-th symbol of "
+    "that path in the file), a qualified name (`pkg.mod.Class.method`, "
+    "`com.example.Type.method`), a path (`Type.method`; `::` reads as "
+    "`.`) or a bare name. Several matches return {ambiguous: true, "
+    "matches: [...]} with ids to retry; file narrows the search."
+)
+
+
 def build_tools() -> list[Tool]:
     return [
         Tool(name="index_folder",
@@ -55,30 +69,43 @@ def build_tools() -> list[Tool]:
                  "required": ["path"],
              }),
         Tool(name="search_symbols",
-             description="Find Python symbols by case-insensitive substring match against name + qualified name. Optionally filter by kind: function|class|method|constant.",
+             description=(
+                 "Find symbols by case-insensitive substring of name or "
+                 "qualified name; exact names first. " + _KINDS + " "
+                 "language: e.g. python, rust, java, shell, text. "
+                 "path_prefix: only files whose path starts with it. "
+                 "Each result has an id for get_symbol_source."),
              inputSchema={
                  "type": "object",
                  "properties": {
                      "repo_path": {"type": "string"},
                      "query": {"type": "string"},
                      "kind": {"type": "string"},
+                     "language": {"type": "string"},
+                     "path_prefix": {"type": "string"},
                      "limit": {"type": "integer", "default": 50},
                  },
                  "required": ["repo_path", "query"],
              }),
         Tool(name="get_symbol_source",
-             description="Return exact source bytes for a qualified symbol (e.g. 'pkg.core.compute'). Re-validates file sha256; returns {stale: true} if file changed since indexing.",
+             description=(
+                 "Exact source of one symbol. " + _IDS + " If the file "
+                 "changed since indexing, it is re-indexed first and the "
+                 "result has refreshed: true; a deleted file gives "
+                 "gone: true. include_decorators: false starts at the "
+                 "definition, after decorators, attributes and doc comments."),
              inputSchema={
                  "type": "object",
                  "properties": {
                      "repo_path": {"type": "string"},
-                     "qualified_name": {"type": "string"},
+                     "symbol": {"type": "string"},
+                     "file": {"type": "string"},
                      "include_decorators": {"type": "boolean", "default": True},
                  },
-                 "required": ["repo_path", "qualified_name"],
+                 "required": ["repo_path", "symbol"],
              }),
         Tool(name="get_file_outline",
-             description="Return symbols (no bodies) and imports for one file.",
+             description="Symbols (no bodies, each with its id) and imports for one file.",
              inputSchema={
                  "type": "object",
                  "properties": {
@@ -98,30 +125,49 @@ def build_tools() -> list[Tool]:
                  "required": ["repo_path"],
              }),
         Tool(name="find_references",
-             description="Approximate reference search via imports table + content scan. NOT a full call graph; use with verification.",
+             description=(
+                 "Whole-word matches of a name in every indexed text file, "
+                 "files that import it first. `in` is the id of the symbol "
+                 "around the line. Not a call graph: verify hits. Optional "
+                 "language and path_prefix narrow the files."),
              inputSchema={
                  "type": "object",
                  "properties": {
                      "repo_path": {"type": "string"},
                      "name": {"type": "string"},
+                     "language": {"type": "string"},
+                     "path_prefix": {"type": "string"},
                      "limit": {"type": "integer", "default": 200},
                  },
                  "required": ["repo_path", "name"],
              }),
         Tool(name="get_context_bundle",
-             description="Target symbol source + up to N callers + imports the target uses.",
+             description=(
+                 "Target symbol source + up to N references outside it + "
+                 "imports the target uses. symbol and file work as in "
+                 "get_symbol_source."),
              inputSchema={
                  "type": "object",
                  "properties": {
                      "repo_path": {"type": "string"},
-                     "qualified_name": {"type": "string"},
+                     "symbol": {"type": "string"},
+                     "file": {"type": "string"},
                      "include_callers": {"type": "boolean", "default": True},
                      "include_imports": {"type": "boolean", "default": True},
                      "max_callers": {"type": "integer", "default": 5},
                  },
-                 "required": ["repo_path", "qualified_name"],
+                 "required": ["repo_path", "symbol"],
              }),
     ]
+
+
+def _compact(obj: Any) -> Any:
+    """Drop None values from dicts, recursively."""
+    if isinstance(obj, list):
+        return [_compact(x) for x in obj]
+    if isinstance(obj, dict):
+        return {k: _compact(v) for k, v in obj.items() if v is not None}
+    return obj
 
 
 def _redact_dict(obj: Any) -> Any:
@@ -133,6 +179,14 @@ def _redact_dict(obj: Any) -> Any:
     if isinstance(obj, dict):
         return {k: _redact_dict(v) for k, v in obj.items()}
     return obj
+
+
+def render(result: Any) -> str:
+    """Tool result as compact JSON: redacted, no null fields."""
+    if result is None:
+        result = {"error": "not_found"}
+    result = _compact(_redact_dict(result))
+    return json.dumps(result, separators=(",", ":"), ensure_ascii=False)
 
 
 def _make_server() -> Server:
@@ -152,8 +206,7 @@ def _make_server() -> Server:
             result = {"error": "not_a_repo", "detail": str(e)}
         except Exception as e:  # last-resort safety net
             result = {"error": "tool_error", "detail": str(e)}
-        result = _redact_dict(result)
-        return [TextContent(type="text", text=json.dumps(result, indent=2))]
+        return [TextContent(type="text", text=render(result))]
 
     return server
 
@@ -168,24 +221,29 @@ def _dispatch(name: str, args: dict) -> Any:
 
     repo = _safe_repo(args["repo_path"])
     q = Query(repo)
+    symbol = args.get("symbol") or args.get("qualified_name") or ""
     if name == "search_symbols":
         return q.search_symbols(args["query"], args.get("kind"),
-                                int(args.get("limit", 50)))
+                                int(args.get("limit", 50)),
+                                args.get("language"), args.get("path_prefix"))
     if name == "get_symbol_source":
-        return q.get_symbol_source(args["qualified_name"],
-                                   bool(args.get("include_decorators", True)))
+        return q.get_symbol_source(symbol,
+                                   bool(args.get("include_decorators", True)),
+                                   args.get("file"))
     if name == "get_file_outline":
         return q.get_file_outline(args["file"])
     if name == "get_repo_outline":
         return q.get_repo_outline(int(args.get("max_depth", 4)))
     if name == "find_references":
-        return q.find_references(args["name"], int(args.get("limit", 200)))
+        return q.find_references(args["name"], int(args.get("limit", 200)),
+                                 args.get("language"), args.get("path_prefix"))
     if name == "get_context_bundle":
         return q.get_context_bundle(
-            args["qualified_name"],
+            symbol,
             bool(args.get("include_callers", True)),
             bool(args.get("include_imports", True)),
             int(args.get("max_callers", 5)),
+            args.get("file"),
         )
     return {"error": "unknown_tool", "detail": name}
 

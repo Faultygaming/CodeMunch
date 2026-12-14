@@ -149,7 +149,11 @@ class Indexer:
                     (rel, st.st_size, st.st_mtime_ns))
                 conn.commit()
                 return "too_big"
-            data = full.read_bytes()
+            try:
+                data = full.read_bytes()
+            except OSError:
+                conn.commit()
+                return "gone"
             if _is_binary(data):
                 conn.commit()
                 return "gone"

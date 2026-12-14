@@ -64,13 +64,16 @@ def test_get_symbol_source_unknown_returns_none(indexed_repo):
     assert src is None
 
 
-def test_get_symbol_source_stale_when_file_edited(indexed_repo):
+def test_get_symbol_source_refreshes_edited_file(indexed_repo):
     q = Query(indexed_repo)
     core = indexed_repo / "pkg" / "core.py"
-    core.write_text(core.read_text() + "\n# edited\n")
+    core.write_text("# moved down\n\n" + core.read_text())
     src = q.get_symbol_source("pkg.core.compute")
-    assert src is not None
-    assert src.get("stale") is True
+    assert src["refreshed"] is True
+    assert src["source"].startswith("def compute")
+    again = q.get_symbol_source("pkg.core.compute")
+    assert "refreshed" not in again
+    assert again["start_line"] == src["start_line"]
 
 
 def test_file_outline(indexed_repo):

@@ -1,11 +1,14 @@
 """Query layer: SQL → tool response shapes."""
 from __future__ import annotations
 import hashlib
+import os
+import re
 import sqlite3
 from pathlib import Path
 
 from codemunch.db import SCHEMA_VERSION, connect, stored_version
 from codemunch.ident import make_id, split_id
+from codemunch.indexer import Indexer, require_repo
 
 HARD_LIMIT = 500
 MAX_AMBIGUOUS = 20
@@ -32,13 +35,64 @@ def _brief(d: dict) -> dict:
             "signature": d["signature"]}
 
 
+def _norm_file(file: str | None) -> str | None:
+    if not file:
+        return None
+    return file.replace("\\", "/").removeprefix("./")
+
+
+def _like_escape(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _file_filters(language: str | None, path_prefix: str | None):
+    """SQL fragment and params restricting `f` (files) rows."""
+    sql, params = "", []
+    if language:
+        sql += " AND f.language = ?"
+        params.append(language)
+    prefix = _norm_file(path_prefix)
+    if prefix:
+        sql += " AND substr(f.path, 1, ?) = ?"
+        params += [len(prefix), prefix]
+    return sql, params
+
+
+def _word(name: str) -> re.Pattern:
+    return re.compile(r"(?<!\w)" + re.escape(name) + r"(?!\w)")
+
+
 class Query:
-    def __init__(self, repo_root: Path):
+    """Read side of the index.
+
+    Every tool but index_status builds the index first when it is
+    missing or from another schema version; that build refuses a
+    directory without .git unless allow_non_repo is set.
+    """
+
+    def __init__(self, repo_root: Path, allow_non_repo: bool = False):
         self.root = Path(repo_root).resolve()
         self.db_path = self.root / ".codemunch" / "index.db"
+        self.allow_non_repo = allow_non_repo
+        self._ready = False
 
     def _conn(self) -> sqlite3.Connection:
         return connect(self.db_path)
+
+    def _ensure_index(self) -> None:
+        if self._ready:
+            return
+        current = False
+        if self.db_path.exists():
+            conn = self._conn()
+            try:
+                current = stored_version(conn) == str(SCHEMA_VERSION)
+            finally:
+                conn.close()
+        if not current:
+            require_repo(self.root, self.allow_non_repo)
+            Indexer(self.root).reindex()
+        self._ready = True
 
     def index_status(self) -> dict:
         """Counts from the index as it is; never builds or rebuilds it."""
@@ -69,25 +123,34 @@ class Query:
             conn.close()
 
     def search_symbols(self, query: str, kind: str | None = None,
-                       limit: int = 50) -> list[dict]:
+                       limit: int = 50, language: str | None = None,
+                       path_prefix: str | None = None) -> list[dict]:
+        """Case-insensitive substring match on name and qualified name.
+
+        Exact name matches come first.
+        """
+        self._ensure_index()
         limit = min(max(int(limit), 1), HARD_LIMIT)
+        needle = query.lower()
+        pattern = f"%{_like_escape(needle)}%"
+        sql = (
+            "SELECT s.name, s.qualified, s.kind, f.path, s.start_line, "
+            "s.end_line, s.signature, SUBSTR(s.docstring, 1, 200), "
+            "s.path, s.ordinal "
+            "FROM symbols s JOIN files f ON s.file_id = f.id "
+            "WHERE (LOWER(s.name) LIKE ? ESCAPE '\\' "
+            "OR LOWER(s.qualified) LIKE ? ESCAPE '\\')"
+        )
+        params: list = [pattern, pattern]
+        if kind:
+            sql += " AND s.kind = ?"
+            params.append(kind)
+        extra, extra_params = _file_filters(language, path_prefix)
+        sql += extra + (" ORDER BY LOWER(s.name) = ? DESC, s.qualified, "
+                        "f.path, s.start_line LIMIT ?")
+        params += extra_params + [needle, limit]
         conn = self._conn()
         try:
-            sql = (
-                "SELECT s.name, s.qualified, s.kind, f.path, "
-                "       s.start_line, s.end_line, s.signature, "
-                "       SUBSTR(COALESCE(s.docstring, ''), 1, 200), "
-                "       s.path, s.ordinal "
-                "FROM symbols s JOIN files f ON s.file_id = f.id "
-                "WHERE (LOWER(s.name) LIKE ? OR LOWER(s.qualified) LIKE ?)"
-            )
-            params: list = [f"%{query.lower()}%", f"%{query.lower()}%"]
-            if kind:
-                sql += " AND s.kind = ?"
-                params.append(kind)
-            sql += " ORDER BY s.qualified LIMIT ?"
-            params.append(limit)
-
             return [
                 {
                     "id": make_id(r[3], r[8], r[9]),
@@ -108,8 +171,7 @@ class Query:
         step with any match wins; the caller handles several matches.
         """
         text = text.strip()
-        if file is not None:
-            file = file.replace("\\", "/").removeprefix("./")
+        file = _norm_file(file)
         parts = split_id(text)
         if parts is not None:
             id_file, guesses = parts
@@ -148,9 +210,13 @@ class Query:
             ).fetchall()
         return [_sym_row(r) for r in rows]
 
-    def _lookup(self, conn, text: str, file: str | None):
+    def _lookup(self, text: str, file: str | None):
         """One symbol dict, an ambiguity result, or None."""
-        rows = self._resolve(conn, text, file)
+        conn = self._conn()
+        try:
+            rows = self._resolve(conn, text, file)
+        finally:
+            conn.close()
         if not rows:
             return None
         if len(rows) > 1:
@@ -161,44 +227,96 @@ class Query:
     def get_symbol_source(self, symbol: str,
                           include_decorators: bool = True,
                           file: str | None = None) -> dict | None:
-        conn = self._conn()
-        try:
-            found = self._lookup(conn, symbol, file)
-        finally:
-            conn.close()
-        if found is None or found.get("ambiguous"):
-            return found
-        d = found
-        abs_path = self.root / d["file"]
-        base = {"id": d["id"], "name": d["name"], "kind": d["kind"],
-                "file": d["file"], "start_line": d["start_line"],
-                "end_line": d["end_line"]}
-        try:
-            data = abs_path.read_bytes()
-        except OSError:
-            return {**base, "stale": True}
-        if hashlib.sha256(data).hexdigest() != d["sha256"]:
-            return {**base, "stale": True}
+        """Source of one symbol, re-indexing its file once if it changed.
+
+        Returns None when nothing matches, an ambiguity result when
+        several symbols do, `gone` when the file was deleted, and
+        `refreshed` when the file was re-indexed first.
+        """
+        self._ensure_index()
+        refreshed = False
+        for attempt in range(2):
+            found = self._lookup(symbol, file)
+            if found is None:
+                return {"error": "not_found", "refreshed": True} if refreshed else None
+            if found.get("ambiguous"):
+                return {**found, "refreshed": True} if refreshed else found
+            base = {"id": found["id"], "name": found["name"],
+                    "kind": found["kind"], "file": found["file"],
+                    "start_line": found["start_line"],
+                    "end_line": found["end_line"]}
+            try:
+                data = (self.root / found["file"]).read_bytes()
+            except OSError:
+                data = None
+            if data is not None and hashlib.sha256(data).hexdigest() == found["sha256"]:
+                result = self._source(found, data, include_decorators)
+                if refreshed:
+                    result["refreshed"] = True
+                return result
+            if attempt == 1:
+                break
+            outcome = Indexer(self.root).reindex_file(found["file"])
+            if outcome == "gone":
+                return {"id": found["id"], "file": found["file"], "gone": True}
+            if outcome == "too_big":
+                return {"id": found["id"], "file": found["file"],
+                        "too_big": True}
+            refreshed = True
+        return {**base, "stale": True}
+
+    @staticmethod
+    def _source(d: dict, data: bytes, include_decorators: bool) -> dict:
         start = d["start_byte"] if include_decorators else d["def_byte"]
         start_line = d["start_line"] + data.count(b"\n", d["start_byte"], start)
-        source = data[start:d["end_byte"]].decode("utf-8", errors="replace")
         return {
-            **base,
-            "start_line": start_line,
-            "source": source,
+            "id": d["id"], "name": d["name"], "kind": d["kind"],
+            "file": d["file"], "start_line": start_line,
+            "end_line": d["end_line"],
+            "source": data[start:d["end_byte"]].decode("utf-8", errors="replace"),
             "signature": d["signature"],
             "docstring": d["docstring"],
-            "stale": False,
         }
 
+    def _refresh_if_changed(self, file: str) -> str | None:
+        """Re-index one file whose size or mtime changed.
+
+        Returns "refreshed", "gone", "too_big" or None (unchanged).
+        """
+        conn = self._conn()
+        try:
+            row = conn.execute(
+                "SELECT size, mtime_ns FROM files WHERE path = ?", (file,)
+            ).fetchone()
+        finally:
+            conn.close()
+        if row is None:
+            return None
+        try:
+            st = os.stat(self.root / file)
+            if (st.st_size, st.st_mtime_ns) == tuple(row):
+                return None
+        except OSError:
+            pass
+        outcome = Indexer(self.root).reindex_file(file)
+        return "refreshed" if outcome == "indexed" else outcome
+
     def get_file_outline(self, file: str) -> dict | None:
+        self._ensure_index()
+        file = _norm_file(file)
+        state = self._refresh_if_changed(file)
+        if state in ("gone", "too_big"):
+            return {"file": file, state: True}
         conn = self._conn()
         try:
             f = conn.execute(
                 "SELECT id, language FROM files WHERE path = ?", (file,)
             ).fetchone()
             if f is None:
-                return None
+                big = conn.execute(
+                    "SELECT 1 FROM skipped_files WHERE path = ?", (file,)
+                ).fetchone()
+                return {"file": file, "too_big": True} if big else None
             file_id, language = f
             symbols = [
                 {"id": make_id(file, r[6], r[7]),
@@ -219,12 +337,16 @@ class Query:
                     (file_id,),
                 )
             ]
-            return {"file": file, "language": language,
-                    "symbols": symbols, "imports": imports}
+            out = {"file": file, "language": language,
+                   "symbols": symbols, "imports": imports}
+            if state == "refreshed":
+                out["refreshed"] = True
+            return out
         finally:
             conn.close()
 
     def get_repo_outline(self, max_depth: int = 4) -> dict:
+        self._ensure_index()
         conn = self._conn()
         try:
             files = [r[0] for r in conn.execute(
@@ -250,9 +372,9 @@ class Query:
                            max_callers: int = 5,
                            file: str | None = None) -> dict | None:
         target = self.get_symbol_source(symbol, file=file)
-        if target is not None and target.get("ambiguous"):
+        if target is None or target.get("ambiguous"):
             return target
-        if target is None or target.get("stale"):
+        if "source" not in target:
             return {"target": target, "callers": [], "imports_needed": []}
 
         callers = []
@@ -269,48 +391,93 @@ class Query:
         imports_needed = []
         if include_imports:
             outline = self.get_file_outline(target["file"])
-            if outline:
-                source = target["source"]
-                for imp in outline["imports"]:
-                    needle = imp.get("alias") or imp.get("symbol") or \
-                             imp["module"].split(".")[-1]
-                    if needle and needle in source:
-                        imports_needed.append(imp)
+            source = target["source"]
+            for imp in (outline or {}).get("imports", []):
+                symbol_name = imp.get("symbol")
+                if symbol_name == "*":
+                    symbol_name = None
+                needle = imp.get("alias") or symbol_name or \
+                    re.split(r"::|[./]", imp["module"])[-1]
+                if needle and _word(needle).search(source):
+                    imports_needed.append(imp)
 
         return {"target": target, "callers": callers,
                 "imports_needed": imports_needed}
 
-    def find_references(self, name: str, limit: int = 200) -> list[dict]:
+    def find_references(self, name: str, limit: int = 200,
+                        language: str | None = None,
+                        path_prefix: str | None = None) -> list[dict]:
+        """Whole-word matches of name in indexed files.
+
+        Files that import the name come first. `in` is the id of the
+        innermost symbol around the line, when there is one.
+        """
+        self._ensure_index()
         limit = min(max(int(limit), 1), HARD_LIMIT)
+        if not name.strip():
+            return []
+        extra, extra_params = _file_filters(language, path_prefix)
         conn = self._conn()
         try:
-            candidate_files: set[str] = set()
-            for row in conn.execute(
+            importing = [r[0] for r in conn.execute(
                 "SELECT DISTINCT f.path "
                 "FROM imports i JOIN files f ON i.file_id = f.id "
-                "WHERE i.symbol = ? OR i.alias = ? OR i.module LIKE ?",
-                (name, name, f"%.{name}"),
-            ):
-                candidate_files.add(row[0])
-            for row in conn.execute("SELECT path FROM files"):
-                candidate_files.add(row[0])
+                "WHERE (i.symbol = ? OR i.alias = ? OR i.module = ? "
+                "OR i.module LIKE ? ESCAPE '\\')" + extra + " ORDER BY f.path",
+                [name, name, name, f"%.{_like_escape(name)}"] + extra_params,
+            )]
+            rest = [r[0] for r in conn.execute(
+                "SELECT f.path FROM files f WHERE 1=1" + extra
+                + " ORDER BY f.path", extra_params)]
         finally:
             conn.close()
 
+        pattern = _word(name)
         out: list[dict] = []
-        for rel in sorted(candidate_files):
-            abs_path = self.root / rel
+        done: set[str] = set()
+        for rel in importing + rest:
+            if rel in done:
+                continue
+            done.add(rel)
             try:
-                text = abs_path.read_text(encoding="utf-8", errors="replace")
+                text = (self.root / rel).read_text(encoding="utf-8",
+                                                   errors="replace")
             except OSError:
                 continue
-            for lineno, line in enumerate(text.splitlines(), start=1):
-                if name in line:
-                    out.append({"file": rel, "line": lineno,
-                                "snippet": line.strip()[:200]})
-                    if len(out) >= limit:
-                        return out
+            hits = [(n, line) for n, line in
+                    enumerate(text.splitlines(), start=1) if pattern.search(line)]
+            if not hits:
+                continue
+            spans = self._spans(rel)
+            for lineno, line in hits:
+                ref = {"file": rel, "line": lineno,
+                       "snippet": line.strip()[:200]}
+                inner = self._innermost(spans, lineno)
+                if inner is not None:
+                    ref["in"] = inner
+                out.append(ref)
+                if len(out) >= limit:
+                    return out
         return out
+
+    def _spans(self, rel: str) -> list[tuple[int, int, str]]:
+        conn = self._conn()
+        try:
+            return [(r[0], r[1], make_id(rel, r[2], r[3])) for r in conn.execute(
+                "SELECT s.start_line, s.end_line, s.path, s.ordinal "
+                "FROM symbols s JOIN files f ON s.file_id = f.id "
+                "WHERE f.path = ?", (rel,))]
+        finally:
+            conn.close()
+
+    @staticmethod
+    def _innermost(spans, line: int) -> str | None:
+        best = None
+        for start, end, sid in spans:
+            if start <= line <= end and (
+                    best is None or end - start < best[1] - best[0]):
+                best = (start, end, sid)
+        return best[2] if best else None
 
     @staticmethod
     def _build_tree(files: list[str], max_depth: int) -> dict:
