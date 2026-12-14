@@ -69,7 +69,9 @@ _BUILTIN_SKIP = [
     # Credential and key files by name.
     "*credentials*.json", "*credentials*.yaml",
     "*credentials*.yml", "client_secret*.json", "service-account*.json",
-    "secrets.*", "*.secret", "*.secrets", "*.keystore", "*.jks", "*.bks",
+    "secrets.toml", "secrets.yml", "secrets.ini", "secrets.env",
+    "secrets.properties", "*.secret", "*.secrets",
+    "*.keystore", "*.jks", "*.bks",
     "keystore.properties", "*.p8", "*.ppk", "*.gpg", "*.kdbx", "*.ovpn",
     "wg*.conf", "**/wireguard/*.conf",
     "*.pyc", "*.pyo", "*.so", "*.dll", "*.exe", "*.dylib",
@@ -164,6 +166,7 @@ class FileFilter:
         exclude = git_info_exclude(self._root)
         self._bottom = _spec_file(exclude) if exclude is not None else None
         self._gitignores: dict[str, pathspec.PathSpec | None] = {}
+        self._dirs: dict[str, bool] = {}
 
     def _gitignore(self, rel_dir: str) -> pathspec.PathSpec | None:
         if rel_dir not in self._gitignores:
@@ -192,11 +195,13 @@ class FileFilter:
 
     def skip_dir(self, rel_dir: str) -> bool:
         """rel_dir: forward-slash path from the root, no trailing slash."""
-        if rel_dir.rsplit("/", 1)[-1] in ALWAYS_PRUNE:
-            return True
-        if self._builtin.match_file(rel_dir + "/"):
-            return True
-        return self._ignored(rel_dir, is_dir=True)
+        cached = self._dirs.get(rel_dir)
+        if cached is None:
+            cached = self._dirs[rel_dir] = (
+                rel_dir.rsplit("/", 1)[-1] in ALWAYS_PRUNE
+                or bool(self._builtin.match_file(rel_dir + "/"))
+                or self._ignored(rel_dir, is_dir=True))
+        return cached
 
     def skip_file(self, rel: str) -> bool:
         if rel.rsplit("/", 1)[-1] in ALWAYS_PRUNE:

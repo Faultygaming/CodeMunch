@@ -27,7 +27,7 @@ SLACK = "xo" + "xb-" + "1234567890-abcdefghij"
     ".cargo/credentials.toml", ".vault-token", "terraform.tfstate",
     "terraform.tfstate.backup", "prod.tfvars", "gcp-credentials.json",
     "credentials.json", "client_secret_123.json", "service-account-ci.json",
-    "secrets.toml", "app.secret", "release.keystore", "upload.jks",
+    "secrets.toml", "secrets.ini", "secrets.env", "app.secret", "release.keystore", "upload.jks",
     "keystore.properties", "AuthKey_ABC.p8", "server.ppk", "vault.kdbx",
     "client.ovpn", "wg0.conf", "etc/wireguard/home.conf", ".my.cnf", ".s3cfg",
 ])
@@ -36,7 +36,8 @@ def test_credential_files_are_skipped(tmp_path, rel):
 
 
 @pytest.mark.parametrize("rel", [
-    "src/credentials.py", "docs/tokens.md", "config.yaml", "settings.toml",
+    "src/credentials.py", "src/secrets.py", "web/secrets.ts", "docs/secrets.md",
+    "docs/tokens.md", "config.yaml", "settings.toml",
     "app.conf", "Keystore.kt",
 ])
 def test_ordinary_files_are_kept(tmp_path, rel):
@@ -77,6 +78,10 @@ def test_credential_files_never_reach_references(tmp_path):
     (f"remote = {GH}", GH),
     (f"value={NPM}", NPM),
     (f"SLACK={SLACK}", SLACK),
+    ("DB_PASSWORD=P@ssw0rd2024\n", "P@ssw0rd2024"),
+    ("password: pa$$word123\n", "pa$$word123"),
+    ("password: correcthorsebattery\n", "correcthorsebattery"),
+    ("API_KEY=(abc)def123456\n", "(abc)def123456"),
 ])
 def test_credentials_are_redacted(src, secret):
     assert secret not in redact(src)
@@ -94,6 +99,11 @@ def test_credentials_are_redacted(src, secret):
     'curl -H "Authorization: Bearer $TOKEN" https://api.example.org\n',
     "git clone https://git.example.org/team/app.git\n",
     "password_reset_url: /account/reset\n",
+    "password: SecretStr = Field(default=None)\n",
+    "token: ${{ secrets.DEPLOY_TOKEN }}\n",
+    "password=%(db_password)s\n",
+    "api_key = <your-api-key>\n",
+    "token = tokens[index + 1]\n",
 ])
 def test_code_and_references_are_not_redacted(src):
     assert redact(src) == src

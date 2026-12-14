@@ -6,10 +6,11 @@ requires-python = ">=3.10"
 authors = [{ name = "Faultygaming" }]
 dependencies = [
     "mcp>=1.10.0,<2.0.0",
-    # Tested with these; older packs lack grammars the registry uses,
-    # and the parse time limit needs tree-sitter's progress callback.
+    # Older packs lack grammars the registry uses. The parse time limit
+    # needs tree-sitter's progress callback; 0.25.2 is the pack's own
+    # floor, and 0.27 needs Python 3.11.
     "tree-sitter-language-pack>=0.13.0,<1.0.0",
-    "tree-sitter>=0.27.0,<1.0.0",
+    "tree-sitter>=0.25.2,<1.0.0",
     "pathspec>=0.12.0",
 ]
 

@@ -107,7 +107,7 @@ def parse(grammar: str, source: bytes):
     deadline = time.monotonic() + limit
     expired = False
 
-    def progress(_offset, _has_error):
+    def progress(*_state):
         nonlocal expired
         expired = time.monotonic() > deadline
         return expired

@@ -87,3 +87,15 @@ def test_clean_repo_has_no_parse_problems(tmp_path):
     repo = _repo(tmp_path, {"Box.kt": KOTLIN})
     Indexer(repo).reindex()
     assert "parse_problems" not in Query(repo).index_status()
+
+
+@pytest.mark.parametrize("grammar", ["python", "rust", "kotlin"])
+def test_callable_parse_matches_bytes_parse(grammar):
+    # Multi-byte characters straddle the reader's chunk boundaries.
+    line = "// naïve ünïcödé ✓ — text that crosses chunks\n"
+    src = (line * 200).encode() + b"fn_x = 1\n"
+    tree = engine.parse(grammar, src)
+    assert tree.root_node.text == src
+    assert str(tree.root_node) == str(engine.parser_for(grammar).parse(src).root_node)
+    last = tree.root_node.children[-1]
+    assert last.text == src[last.start_byte:last.end_byte]

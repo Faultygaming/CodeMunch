@@ -13,10 +13,15 @@ import re
 _KEY = (r"(?:passw(?:or)?d|passphrase|pwd|secret|token|api[_-]?key|apikey"
         r"|access[_-]?key|private[_-]?key|preshared[_-]?key)")
 
-# Unquoted values that are code or config plumbing, not secrets: calls,
-# subscripts, interpolation, and plain words or dotted names without
-# digits (`token = next_token`, `secret = settings.SECRET_KEY`, `/a/path`).
-_NOT_SECRET = re.compile(r"[\[({$<%@]|^[A-Za-z_./\-]+$|^[\d.]+$")
+# Unquoted values that are code or config plumbing, not secrets: a
+# value that starts with interpolation or a placeholder (`$X`, `${x}`,
+# `{{ x }}`, `%(x)s`, `<x>`), a call or subscript (`get_token()`,
+# `env["X"]`), a number, a CamelCase type name, or a digit-free name
+# with `.`, `_` or `/` in it (`next_token`, `settings.SECRET_KEY`,
+# `/a/path`). A digit-free plain word is still redacted.
+_NOT_SECRET = re.compile(
+    r"^[$%<{@]|^[A-Za-z_][\w.]*[\[(]|^[\d.]+$|^[A-Z][a-z]+(?:[A-Z][a-z]+)+$"
+    r"|^(?=[^\d]*[._/])[A-Za-z_./\-]+$")
 
 
 def _unquoted(m: re.Match) -> str:
