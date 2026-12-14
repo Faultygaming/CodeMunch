@@ -17,6 +17,7 @@ class Symbol(TypedDict, total=False):
     end_line: int
     start_byte: int
     end_byte: int
+    def_byte: int
     signature: str | None
     docstring: str | None
 
@@ -88,6 +89,7 @@ def _build_symbol(src, target_node, outer_node, scope, kind) -> Symbol:
         "end_line": outer_node.end_point[0] + 1,
         "start_byte": outer_node.start_byte,
         "end_byte": outer_node.end_byte,
+        "def_byte": target_node.start_byte,
         "signature": sig,
         "docstring": _extract_docstring(target_node),
     }
@@ -189,6 +191,7 @@ def _try_extract_constant(src, assign_node, scope) -> Symbol | None:
         "end_line": assign_node.end_point[0] + 1,
         "start_byte": assign_node.start_byte,
         "end_byte": assign_node.end_byte,
+        "def_byte": assign_node.start_byte,
         "signature": None,
         "docstring": None,
     }

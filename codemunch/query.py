@@ -4,7 +4,32 @@ import hashlib
 import sqlite3
 from pathlib import Path
 
+from codemunch.db import connect
+from codemunch.ident import make_id, split_id
+
 HARD_LIMIT = 500
+MAX_AMBIGUOUS = 20
+
+_SYM_COLS = (
+    "s.id, s.name, s.path, s.ordinal, s.qualified, s.kind, f.path, "
+    "s.start_line, s.end_line, s.start_byte, s.end_byte, s.def_byte, "
+    "s.signature, s.docstring, f.sha256"
+)
+
+
+def _sym_row(r) -> dict:
+    keys = ("rowid", "name", "path", "ordinal", "qualified", "kind", "file",
+            "start_line", "end_line", "start_byte", "end_byte", "def_byte",
+            "signature", "docstring", "sha256")
+    d = dict(zip(keys, r))
+    d["id"] = make_id(d["file"], d["path"], d["ordinal"])
+    return d
+
+
+def _brief(d: dict) -> dict:
+    return {"id": d["id"], "kind": d["kind"], "file": d["file"],
+            "start_line": d["start_line"], "end_line": d["end_line"],
+            "signature": d["signature"]}
 
 
 class Query:
@@ -13,7 +38,7 @@ class Query:
         self.db_path = self.root / ".codemunch" / "index.db"
 
     def _conn(self) -> sqlite3.Connection:
-        return sqlite3.connect(str(self.db_path))
+        return connect(self.db_path)
 
     def search_symbols(self, query: str, kind: str | None = None,
                        limit: int = 50) -> list[dict]:
@@ -23,7 +48,8 @@ class Query:
             sql = (
                 "SELECT s.name, s.qualified, s.kind, f.path, "
                 "       s.start_line, s.end_line, s.signature, "
-                "       SUBSTR(COALESCE(s.docstring, ''), 1, 200) "
+                "       SUBSTR(COALESCE(s.docstring, ''), 1, 200), "
+                "       s.path, s.ordinal "
                 "FROM symbols s JOIN files f ON s.file_id = f.id "
                 "WHERE (LOWER(s.name) LIKE ? OR LOWER(s.qualified) LIKE ?)"
             )
@@ -36,6 +62,7 @@ class Query:
 
             return [
                 {
+                    "id": make_id(r[3], r[8], r[9]),
                     "name": r[0], "qualified": r[1], "kind": r[2],
                     "file": r[3], "start_line": r[4], "end_line": r[5],
                     "signature": r[6], "docstring_preview": r[7],
@@ -45,42 +72,96 @@ class Query:
         finally:
             conn.close()
 
-    def get_symbol_source(self, qualified_name: str,
-                          include_decorators: bool = True) -> dict | None:
+    def _resolve(self, conn, text: str, file: str | None) -> list[dict]:
+        """Find symbols for an id, qualified name, path or name.
+
+        Order: exact id, exact qualified name, then a dot- or
+        space-bounded suffix of the path or qualified name. The first
+        step with any match wins; the caller handles several matches.
+        """
+        text = text.strip()
+        if file is not None:
+            file = file.replace("\\", "/").removeprefix("./")
+        parts = split_id(text)
+        if parts is not None:
+            id_file, guesses = parts
+            known = conn.execute(
+                "SELECT 1 FROM files WHERE path = ?", (id_file,)
+            ).fetchone()
+            if known and (file is None or file == id_file):
+                for path, ordinal in guesses:
+                    rows = conn.execute(
+                        f"SELECT {_SYM_COLS} FROM symbols s "
+                        "JOIN files f ON s.file_id = f.id "
+                        "WHERE f.path = ? AND s.path = ? AND s.ordinal = ?",
+                        (id_file, path, ordinal),
+                    ).fetchall()
+                    if rows:
+                        return [_sym_row(r) for r in rows]
+                # The file part names an indexed file: look up the rest in it.
+                file, text = id_file, guesses[-1][0]
+        name = text.replace("::", ".")
+        where_file = " AND f.path = :file" if file is not None else ""
+        params = {"t": name, "n": len(name), "file": file}
+        order = " ORDER BY f.path, s.start_line"
+        rows = conn.execute(
+            f"SELECT {_SYM_COLS} FROM symbols s JOIN files f ON s.file_id = f.id "
+            f"WHERE s.qualified = :t{where_file}{order}", params,
+        ).fetchall()
+        if not rows:
+            rows = conn.execute(
+                f"SELECT {_SYM_COLS} FROM symbols s JOIN files f ON s.file_id = f.id "
+                "WHERE (s.path = :t OR s.name = :t "
+                "  OR (length(s.path) > :n AND substr(s.path, -:n) = :t "
+                "      AND substr(s.path, -:n - 1, 1) IN ('.', ' ')) "
+                "  OR (length(s.qualified) > :n AND substr(s.qualified, -:n) = :t "
+                "      AND substr(s.qualified, -:n - 1, 1) IN ('.', ' ')))"
+                f"{where_file}{order}", params,
+            ).fetchall()
+        return [_sym_row(r) for r in rows]
+
+    def _lookup(self, conn, text: str, file: str | None):
+        """One symbol dict, an ambiguity result, or None."""
+        rows = self._resolve(conn, text, file)
+        if not rows:
+            return None
+        if len(rows) > 1:
+            return {"ambiguous": True, "count": len(rows),
+                    "matches": [_brief(d) for d in rows[:MAX_AMBIGUOUS]]}
+        return rows[0]
+
+    def get_symbol_source(self, symbol: str,
+                          include_decorators: bool = True,
+                          file: str | None = None) -> dict | None:
         conn = self._conn()
         try:
-            row = conn.execute(
-                "SELECT s.start_line, s.end_line, s.start_byte, s.end_byte, "
-                "       s.signature, s.docstring, f.path, f.sha256 "
-                "FROM symbols s JOIN files f ON s.file_id = f.id "
-                "WHERE s.qualified = ? LIMIT 1",
-                (qualified_name,),
-            ).fetchone()
-            if row is None:
-                return None
-            start_line, end_line, start_byte, end_byte, sig, doc, path, sha = row
-            abs_path = self.root / path
-            try:
-                data = abs_path.read_bytes()
-            except OSError:
-                return {"file": path, "start_line": start_line,
-                        "end_line": end_line, "stale": True}
-            current_sha = hashlib.sha256(data).hexdigest()
-            if current_sha != sha:
-                return {"file": path, "start_line": start_line,
-                        "end_line": end_line, "stale": True}
-            source = data[start_byte:end_byte].decode("utf-8", errors="replace")
-            return {
-                "file": path,
-                "start_line": start_line,
-                "end_line": end_line,
-                "source": source,
-                "signature": sig,
-                "docstring": doc,
-                "stale": False,
-            }
+            found = self._lookup(conn, symbol, file)
         finally:
             conn.close()
+        if found is None or found.get("ambiguous"):
+            return found
+        d = found
+        abs_path = self.root / d["file"]
+        base = {"id": d["id"], "name": d["name"], "kind": d["kind"],
+                "file": d["file"], "start_line": d["start_line"],
+                "end_line": d["end_line"]}
+        try:
+            data = abs_path.read_bytes()
+        except OSError:
+            return {**base, "stale": True}
+        if hashlib.sha256(data).hexdigest() != d["sha256"]:
+            return {**base, "stale": True}
+        start = d["start_byte"] if include_decorators else d["def_byte"]
+        start_line = d["start_line"] + data.count(b"\n", d["start_byte"], start)
+        source = data[start:d["end_byte"]].decode("utf-8", errors="replace")
+        return {
+            **base,
+            "start_line": start_line,
+            "source": source,
+            "signature": d["signature"],
+            "docstring": d["docstring"],
+            "stale": False,
+        }
 
     def get_file_outline(self, file: str) -> dict | None:
         conn = self._conn()
@@ -92,11 +173,13 @@ class Query:
                 return None
             file_id, language = f
             symbols = [
-                {"name": r[0], "qualified": r[1], "kind": r[2],
+                {"id": make_id(file, r[6], r[7]),
+                 "name": r[0], "qualified": r[1], "kind": r[2],
                  "start_line": r[3], "end_line": r[4], "signature": r[5]}
                 for r in conn.execute(
-                    "SELECT name, qualified, kind, start_line, end_line, signature "
-                    "FROM symbols WHERE file_id = ? ORDER BY start_line",
+                    "SELECT name, qualified, kind, start_line, end_line, "
+                    "signature, path, ordinal "
+                    "FROM symbols WHERE file_id = ? ORDER BY start_line, id",
                     (file_id,),
                 )
             ]
@@ -133,19 +216,23 @@ class Query:
         finally:
             conn.close()
 
-    def get_context_bundle(self, qualified_name: str,
+    def get_context_bundle(self, symbol: str,
                            include_callers: bool = True,
                            include_imports: bool = True,
-                           max_callers: int = 5) -> dict | None:
-        target = self.get_symbol_source(qualified_name)
+                           max_callers: int = 5,
+                           file: str | None = None) -> dict | None:
+        target = self.get_symbol_source(symbol, file=file)
+        if target is not None and target.get("ambiguous"):
+            return target
         if target is None or target.get("stale"):
             return {"target": target, "callers": [], "imports_needed": []}
 
         callers = []
         if include_callers:
-            short_name = qualified_name.rsplit(".", 1)[-1]
-            for ref in self.find_references(short_name, limit=max_callers * 4):
-                if ref["file"] == target["file"]:
+            for ref in self.find_references(target["name"],
+                                            limit=max_callers * 4):
+                if (ref["file"] == target["file"]
+                        and target["start_line"] <= ref["line"] <= target["end_line"]):
                     continue
                 callers.append(ref)
                 if len(callers) >= max_callers:

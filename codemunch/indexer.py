@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Iterable
 
 from codemunch.db import open_index
+from codemunch.ident import finalize
 from codemunch.paths import FileFilter
 from codemunch.python_extract import extract_python
 
@@ -107,25 +108,29 @@ class Indexer:
             extracted = extract_python(data, module_qualname)
         except Exception:
             extracted = {"symbols": [], "imports": []}
+        symbols = _python_symbols(extracted["symbols"], module_qualname)
+        finalize(symbols, module_qualname)
 
-        # Insert symbols, building parent_qualified → parent_id map
-        # Tree-sitter yields classes before their methods (depth-first), so
-        # parent is always inserted before children.
-        qualified_to_id: dict[str, int] = {}
-        for sym in extracted["symbols"]:
+        # Parents come before children, so parent rows already exist.
+        row_ids: list[int] = []
+        for sym in symbols:
+            parent = sym.get("parent")
             cur = conn.execute(
-                "INSERT INTO symbols (file_id, name, qualified, kind, parent_id, "
-                "start_line, end_line, start_byte, end_byte, signature, docstring) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO symbols (file_id, name, path, qualified, ordinal, "
+                "kind, parent_id, start_line, end_line, start_byte, end_byte, "
+                "def_byte, signature, docstring) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
-                    file_id, sym["name"], sym["qualified"], sym["kind"],
-                    qualified_to_id.get(sym.get("parent_qualified")),
+                    file_id, sym["name"], sym["path"], sym["qualified"],
+                    sym["ordinal"], sym["kind"],
+                    row_ids[parent] if parent is not None else None,
                     sym["start_line"], sym["end_line"],
                     sym["start_byte"], sym["end_byte"],
+                    sym.get("def_byte", sym["start_byte"]),
                     sym.get("signature"), sym.get("docstring"),
                 ),
             )
-            qualified_to_id[sym["qualified"]] = cur.lastrowid
+            row_ids.append(cur.lastrowid)
 
         for imp in extracted["imports"]:
             conn.execute(
@@ -144,3 +149,17 @@ class Indexer:
         else:
             rel = rel_path
         return rel.replace("/", ".")
+
+
+def _python_symbols(raw: list[dict], module: str) -> list[dict]:
+    """Turn extract_python output into file-local paths and parent indexes."""
+    out = []
+    last_index: dict[str, int] = {}
+    for sym in raw:
+        q = sym["qualified"]
+        path = q[len(module) + 1:] if module and q.startswith(module + ".") else q
+        parent_q = sym.get("parent_qualified")
+        out.append({**sym, "path": path,
+                    "parent": last_index.get(parent_q) if parent_q else None})
+        last_index[q] = len(out) - 1
+    return out

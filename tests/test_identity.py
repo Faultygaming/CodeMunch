@@ -1,0 +1,136 @@
+"""Symbol ids, ordinals and lookup order."""
+import sqlite3
+
+import pytest
+
+from codemunch.ident import finalize, make_id, split_id
+from codemunch.indexer import Indexer
+from codemunch.query import Query
+
+SHAPES = '''\
+class Box:
+    @property
+    def size(self):
+        return 1
+
+    @size.setter
+    def size(self, value):
+        self._size = value
+
+
+def area():
+    return 0
+'''
+
+OTHER = '''\
+def area():
+    return 1
+'''
+
+USER = '''\
+from a.shapes import area
+
+total = area()
+'''
+
+
+@pytest.fixture
+def q(tmp_path):
+    repo = tmp_path / "repo"
+    for rel, text in {"a/shapes.py": SHAPES, "b/other.py": OTHER,
+                      "c/user.py": USER}.items():
+        p = repo / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+    Indexer(repo).reindex(force=True)
+    return Query(repo)
+
+
+def test_make_and_split_id():
+    assert make_id("a.rs", "Foo.new", 1) == "a.rs::Foo.new"
+    assert make_id("a.rs", "Foo.new", 2) == "a.rs::Foo.new#2"
+    assert split_id("a.rs::Foo::new#2") == ("a.rs", [("Foo.new", 2), ("Foo.new#2", 1)])
+    assert split_id("Foo.new") is None
+
+
+def test_finalize_counts_ordinals_per_path():
+    syms = [{"path": "f"}, {"path": "g"}, {"path": "f"}]
+    finalize(syms, "pkg")
+    assert [s["ordinal"] for s in syms] == [1, 1, 2]
+    assert [s["qualified"] for s in syms] == ["pkg.f", "pkg.g", "pkg.f"]
+    finalize(syms, None)
+    assert syms[2]["qualified"] == "f"
+
+
+def test_twins_get_ordinals(q):
+    outline = q.get_file_outline("a/shapes.py")
+    ids = [s["id"] for s in outline["symbols"]]
+    assert ids == ["a/shapes.py::Box", "a/shapes.py::Box.size",
+                   "a/shapes.py::Box.size#2", "a/shapes.py::area"]
+
+
+def test_twins_share_parent(q):
+    conn = sqlite3.connect(str(q.db_path))
+    rows = conn.execute(
+        "SELECT p.path FROM symbols s JOIN symbols p ON s.parent_id = p.id "
+        "WHERE s.path = 'Box.size'").fetchall()
+    conn.close()
+    assert rows == [("Box",), ("Box",)]
+
+
+def test_exact_id(q):
+    src = q.get_symbol_source("a/shapes.py::Box.size#2")
+    assert src["id"] == "a/shapes.py::Box.size#2"
+    assert "self._size = value" in src["source"]
+    first = q.get_symbol_source("a/shapes.py::Box::size")
+    assert "return 1" in first["source"]
+
+
+def test_exact_qualified(q):
+    src = q.get_symbol_source("a.shapes.area")
+    assert src["id"] == "a/shapes.py::area"
+    assert src["name"] == "area"
+
+
+def test_ambiguous_name(q):
+    res = q.get_symbol_source("area")
+    assert res["ambiguous"] is True
+    assert [m["id"] for m in res["matches"]] == ["a/shapes.py::area",
+                                                 "b/other.py::area"]
+    for m in res["matches"]:
+        assert set(m) == {"id", "kind", "file", "start_line", "end_line",
+                          "signature"}
+
+
+def test_ambiguous_twins(q):
+    res = q.get_symbol_source("Box::size")
+    assert [m["id"] for m in res["matches"]] == ["a/shapes.py::Box.size",
+                                                 "a/shapes.py::Box.size#2"]
+
+
+def test_file_narrows(q):
+    src = q.get_symbol_source("area", file="b/other.py")
+    assert src["id"] == "b/other.py::area"
+    assert q.get_symbol_source("b/other.py::area")["id"] == "b/other.py::area"
+
+
+def test_suffix_match(q):
+    assert q.get_symbol_source("shapes.Box")["id"] == "a/shapes.py::Box"
+
+
+def test_unknown(q):
+    assert q.get_symbol_source("nope") is None
+    assert q.get_symbol_source("a/shapes.py::nope") is None
+
+
+def test_include_decorators_false(q):
+    src = q.get_symbol_source("a/shapes.py::Box.size#2",
+                              include_decorators=False)
+    assert src["source"].startswith("def size(self, value)")
+    assert src["start_line"] == 7
+
+
+def test_context_bundle_ambiguous_and_by_name(q):
+    assert q.get_context_bundle("area")["ambiguous"] is True
+    bundle = q.get_context_bundle("a/shapes.py::area")
+    assert any(c["file"] == "c/user.py" for c in bundle["callers"])

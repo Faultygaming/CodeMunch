@@ -40,9 +40,31 @@ def test_foreign_keys_enforced(tmp_path):
     conn = open_index(db_path)
     with pytest.raises(sqlite3.IntegrityError):
         conn.execute(
-            "INSERT INTO symbols (file_id, name, qualified, kind, "
-            "start_line, end_line, start_byte, end_byte) "
-            "VALUES (999, 'x', 'x', 'function', 1, 1, 0, 0)"
+            "INSERT INTO symbols (file_id, name, path, qualified, ordinal, "
+            "kind, start_line, end_line, start_byte, end_byte, def_byte) "
+            "VALUES (999, 'x', 'x', 'x', 1, 'function', 1, 1, 0, 0, 0)"
         )
         conn.commit()
+    conn.close()
+
+
+def test_old_schema_is_replaced(tmp_path):
+    db_path = tmp_path / ".codemunch" / "index.db"
+    db_path.parent.mkdir()
+    old = sqlite3.connect(str(db_path))
+    old.executescript(
+        "CREATE TABLE files (id INTEGER PRIMARY KEY, path TEXT);"
+        "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+        "INSERT INTO files (path) VALUES ('stale.py');"
+        "INSERT INTO meta VALUES ('schema_version', '1');"
+    )
+    old.commit()
+    old.close()
+    conn = open_index(db_path)
+    assert conn.execute("SELECT count(*) FROM files").fetchone()[0] == 0
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(symbols)")}
+    assert {"path", "ordinal", "def_byte"} <= cols
+    version = conn.execute(
+        "SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]
+    assert version == str(SCHEMA_VERSION)
     conn.close()

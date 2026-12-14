@@ -8,17 +8,33 @@ CREATE TABLE IF NOT EXISTS files (
     indexed_at INTEGER NOT NULL
 );
 
+-- Files the walker kept but did not read (reason: too_big).
+CREATE TABLE IF NOT EXISTS skipped_files (
+    path     TEXT PRIMARY KEY,
+    size     INTEGER NOT NULL,
+    mtime_ns INTEGER NOT NULL,
+    reason   TEXT NOT NULL
+);
+
+-- path: names from the file's top level down, joined with '.'.
+-- ordinal: 1 for the first symbol with this path in the file, then 2, ...
+-- qualified: language prefix (Python module, Java package) plus path.
+-- def_byte: where the definition starts, after decorators, attributes
+-- and doc comments that start_byte includes.
 CREATE TABLE IF NOT EXISTS symbols (
     id          INTEGER PRIMARY KEY,
     file_id     INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
     name        TEXT NOT NULL,
+    path        TEXT NOT NULL,
     qualified   TEXT NOT NULL,
+    ordinal     INTEGER NOT NULL,
     kind        TEXT NOT NULL,
     parent_id   INTEGER REFERENCES symbols(id),
     start_line  INTEGER NOT NULL,
     end_line    INTEGER NOT NULL,
     start_byte  INTEGER NOT NULL,
     end_byte    INTEGER NOT NULL,
+    def_byte    INTEGER NOT NULL,
     signature   TEXT,
     docstring   TEXT
 );
@@ -33,8 +49,9 @@ CREATE TABLE IF NOT EXISTS imports (
 );
 
 CREATE INDEX IF NOT EXISTS idx_symbols_name      ON symbols(name);
+CREATE INDEX IF NOT EXISTS idx_symbols_path      ON symbols(path);
 CREATE INDEX IF NOT EXISTS idx_symbols_qualified ON symbols(qualified);
-CREATE INDEX IF NOT EXISTS idx_symbols_file      ON symbols(file_id);
+CREATE INDEX IF NOT EXISTS idx_symbols_file      ON symbols(file_id, path, ordinal);
 CREATE INDEX IF NOT EXISTS idx_imports_module    ON imports(module);
 CREATE INDEX IF NOT EXISTS idx_imports_file      ON imports(file_id);
 
