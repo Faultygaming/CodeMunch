@@ -65,8 +65,15 @@ _KEY_QUALIFIERS = frozenset({
     "preshared", "hmac", "jwt", "consumer", "subscription", "storage",
     "crypto", "cipher", "aes", "webhook", "admin", "root", "recovery",
 })
-# A trailing segment that keeps the key a credential: SECRET_KEY_BASE.
-_TAIL = frozenset({"base", "b64", "base64", "hex"})
+# Trailing segments that keep the key a credential: SECRET_KEY_BASE,
+# DB_PASSWORD_PROD, API_KEY_V2.
+_TAIL = frozenset({"base", "b64", "base64", "hex", "prod", "production",
+                   "dev", "staging", "stage", "test", "live", "ro", "rw",
+                   "old", "new"})
+_TAG = re.compile(r"(?:v?\d+)$")
+# Run-together names: PGPASSWORD, GITHUBTOKEN. Strong words only;
+# `pass`, `key` and `auth` end `bypass`, `hotkey` and `oauth`.
+_SUFFIXES = ("password", "passwd", "passphrase", "secret", "token")
 # Directives whose value follows a space: redis.conf `requirepass x`.
 _SPACE_KEYS = frozenset({"requirepass", "masterauth"})
 
@@ -81,14 +88,17 @@ _SPLIT = re.compile(r"[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-
 
 def _is_key(name: str, config: bool) -> bool:
     segs = [s.lower() for s in _SPLIT.split(name) if s]
-    if len(segs) > 1 and segs[-1] in _TAIL:
+    while len(segs) > 1 and (segs[-1] in _TAIL or _TAG.match(segs[-1])):
         segs.pop()
     if segs[-3:] == ["access", "key", "id"]:
         return True
-    if not segs:
+    # Helm `existingSecret: db-creds` names a Secret object.
+    if not segs or segs[0] == "existing":
         return False
     last = segs[-1]
-    if last in _WORDS:
+    if last[-1:].isdigit() and not last.isdigit():
+        last = last.rstrip("0123456789")  # PASSWORD2
+    if last in _WORDS or last.endswith(_SUFFIXES):
         return True
     if last in _CONFIG_WORDS:
         return config or (
@@ -112,6 +122,14 @@ _CALL = re.compile(r"[A-Za-z_][\w.]*[\[(]")
 # Kubernetes label keys: `key: app.kubernetes.io/name`.
 _LABEL_KEY = re.compile(r"[a-z0-9][a-z0-9.-]*\.[a-z]{2,}/[A-Za-z0-9._-]+$")
 _LOWER_WORDS = re.compile(r"[a-z]+(?:[ _-][a-z]+)*$")
+# Names, not values: `EXTRA_SECRET = "extra.secret"`, `"x-api-key"`.
+_LOWER_NAME = re.compile(r"[a-z]+(?:[._-][a-z]+)+$")
+# A Secret's key name: `adminPasswordKey: admin-password`.
+_KEBAB = re.compile(r"[a-z]+(?:-[a-z0-9]+)+$")
+# UI text that names the credential: "Enter your password".
+_LABEL = re.compile(r"(?i)\b(?:password|passphrase|secret|token|key|pin)s?\b")
+_ANSI = ("\\033[", "\\e[", "\\x1b[", "\\u001b[")
+_SECRETISH = re.compile(r"(?=[^\s]*[A-Za-z])(?=[^\s]*\d)[^\s]{8,}$")
 
 
 def _exempt(value: str, key: str, config: bool) -> bool:
@@ -124,13 +142,23 @@ def _exempt(value: str, key: str, config: bool) -> bool:
             or _PLAIN_URL.match(v) or _SMALL_NUMBER.match(v)
             or _LABEL_KEY.match(v) or _CALL.match(v)):
         return True
-    if not config:
-        if len(v) < 4:
+    if (" " in v and _LABEL.search(v)) or any(a in v for a in _ANSI):
+        return True
+    segs = [s.lower() for s in _SPLIT.split(key) if s] or [""]
+    if segs[-1] == "key" and _KEBAB.match(v):
+        return True
+    if config:
+        # A bare `key:` or `auth:` (k8s selectors, cache keys, `auth =
+        # ldap`) counts only with a value that looks generated.
+        if segs in (["key"], ["auth"]) and (
+                _KEBAB.match(v) or not _SECRETISH.match(v)):
             return True
-        # Lexers: `token = "identifier"`.
-        last = [s for s in _SPLIT.split(key) if s][-1].lower()
-        if last == "token" and _LOWER_WORDS.match(v):
-            return True
+        return False
+    if len(v) < 4 or _LOWER_NAME.match(v):
+        return True
+    # Lexers: `token = "identifier"`.
+    if segs[-1] == "token" and _LOWER_WORDS.match(v):
+        return True
     return False
 
 

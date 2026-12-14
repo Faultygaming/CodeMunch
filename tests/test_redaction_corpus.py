@@ -90,6 +90,14 @@ LEAKS = [
     (CODE, f"sshpass -p {PW} ssh host", PW),
     (CODE, "https://hooks.slack.com/services/T0000/B0000/" + PW, PW),
     (CONFIG, f"credentials: {PW}\n", PW),
+    # Third review: run-together names and suffixes.
+    (CONFIG, f"PGPASSWORD={PW}\n", PW),
+    (CONFIG, f"export GITHUBTOKEN={PW}\n", PW),
+    (CONFIG, f"DB_PASSWORD_PROD={PW}\n", PW),
+    (CONFIG, f"API_KEY_V2={PW}\n", PW),
+    (CONFIG, f"GITHUB_TOKEN_RO={PW}\n", PW),
+    (CONFIG, f"PASSWORD2={PW}\n", PW),
+    (CODE, f'DB_PASSWORD_PROD = "{PW}"\n', PW),
 ]
 
 
@@ -207,6 +215,11 @@ The `tokens: Vec<Token>` field holds the lexer output.
 Pass `--token TOKEN` or set `API_TOKEN` in your environment.
 Use `--password <password>` on the command line.
 """,
+    "labels": """\
+const val EXTRA_SECRET = "extra.secret"
+const label = { password: "Enter your password", token: "Access token" };
+headers["x-api-key"] = apiKey;
+""",
 }
 
 
@@ -244,6 +257,16 @@ for token in "$@"; do
 if [ "$PASSWORD" != "" ]; then
 url = https://git.example.org/team/app.git
 <passwordPolicy>strict</passwordPolicy>
+existingSecret: db-creds
+adminPasswordKey: admin-password
+  - key: dedicated
+key: npm-cache-v1
+auth = ldap
+auth=ssh
+PASS="\\033[32mPASS\\033[0m"
+"forgot_password": "Forgot your password?",
+<add key="PasswordMinLength" value="12" />
+bypass: true
 """
 
 
