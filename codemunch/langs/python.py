@@ -44,7 +44,8 @@ def extract(source: bytes, rel_path: str) -> dict:
             "docstring": sym.get("docstring"),
         })
         last_index[q] = len(symbols) - 1
-    return {"symbols": symbols, "imports": raw["imports"], "prefix": module}
+    return {"symbols": symbols, "imports": raw["imports"], "prefix": module,
+            "too_deep": raw.get("too_deep", False)}
 
 
 LANGUAGE = Language(

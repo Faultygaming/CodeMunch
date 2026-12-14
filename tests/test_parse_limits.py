@@ -112,3 +112,12 @@ def test_long_elif_chain_is_not_too_deep():
     out = extract_file(detect("levels.h"), src.encode(), "levels.h")
     assert not out.get("too_deep")
     assert len(out["symbols"]) == 301
+
+
+def test_deep_python_classes_are_marked_too_deep():
+    depth = engine.MAX_DEPTH + 50
+    src = "".join("    " * i + f"class C{i}:\n" for i in range(depth))
+    src += "    " * depth + "pass\n"
+    out = extract_file(detect("deep.py"), src.encode(), "deep.py")
+    assert out.get("too_deep") is True
+    assert len(out["symbols"]) == engine.MAX_DEPTH + 1

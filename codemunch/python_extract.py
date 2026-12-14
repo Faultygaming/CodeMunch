@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import TypedDict
 from tree_sitter_language_pack import get_language
 
-from codemunch.engine import parse
+from codemunch.engine import MAX_DEPTH, parse
 
 _LANGUAGE = get_language("python")
 
@@ -96,13 +96,18 @@ def _build_symbol(src, target_node, outer_node, scope, kind) -> Symbol:
     }
 
 
-def _walk(src, node, scope, parent_qualified, symbols, imports):
+def _walk(src, node, scope, parent_qualified, symbols, imports,
+          depth: int = 0) -> bool:
     """Recurse into a 'block' or root. Emit symbols at this scope.
 
     `scope` is the dotted-path prefix used to build qualified names of
     symbols emitted at this level. `parent_qualified` is set when we are
     inside a class body (so emitted functions become methods).
+    Returns True when classes nest past MAX_DEPTH and were cut off.
     """
+    if depth > MAX_DEPTH:
+        return True
+    deep = False
     for child in node.children:
         if child.type == "import_statement":
             imports.extend(_extract_plain_imports(child))
@@ -137,9 +142,11 @@ def _walk(src, node, scope, parent_qualified, symbols, imports):
             body = target.child_by_field_name("body")
             if body:
                 inner_scope = sym["qualified"]
-                _walk(src, body, inner_scope,
-                      parent_qualified=sym["qualified"],
-                      symbols=symbols, imports=imports)
+                deep |= _walk(src, body, inner_scope,
+                              parent_qualified=sym["qualified"],
+                              symbols=symbols, imports=imports,
+                              depth=depth + 1)
+    return deep
 
 
 def _extract_docstring(node) -> str | None:
@@ -270,6 +277,9 @@ def extract_python(source: bytes, module_qualname: str) -> dict:
     tree = parse("python", source)
     symbols: list[Symbol] = []
     imports: list[Import] = []
-    _walk(source, tree.root_node, module_qualname, parent_qualified=None,
-          symbols=symbols, imports=imports)
-    return {"symbols": symbols, "imports": imports}
+    deep = _walk(source, tree.root_node, module_qualname,
+                 parent_qualified=None, symbols=symbols, imports=imports)
+    out = {"symbols": symbols, "imports": imports}
+    if deep:
+        out["too_deep"] = True
+    return out
