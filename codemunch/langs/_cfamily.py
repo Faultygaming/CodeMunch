@@ -247,6 +247,7 @@ TRANSPARENT = {
     # ERROR node that still holds whole definitions.
     "ERROR": None,
 }
+CHAINED = frozenset({"preproc_elif", "preproc_elifdef", "preproc_else"})
 WRAPPERS = frozenset({"template_declaration", "linkage_specification"})
 COMMENTS = frozenset({"comment"})
 # Every comment directly above a definition counts; C code rarely

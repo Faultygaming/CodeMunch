@@ -57,6 +57,11 @@ def test_timed_out_file_is_listed_and_still_searchable(tmp_path, monkeypatch):
     assert [r["file"] for r in q.find_references("needle")] == ["Notes.kt"]
     assert q.search_symbols("open")[0]["id"] == "Box.kt::Box.open"
 
+    monkeypatch.undo()
+    stats = Indexer(repo).reindex()
+    assert stats["indexed"] == 1
+    assert "parse_problems" not in Query(repo).index_status()
+
 
 def test_failed_extraction_is_listed(tmp_path, monkeypatch):
     repo = _repo(tmp_path, {"a.py": b"def alpha():\n    pass\n"})
@@ -99,3 +104,11 @@ def test_callable_parse_matches_bytes_parse(grammar):
     assert str(tree.root_node) == str(engine.parser_for(grammar).parse(src).root_node)
     last = tree.root_node.children[-1]
     assert last.text == src[last.start_byte:last.end_byte]
+
+
+def test_long_elif_chain_is_not_too_deep():
+    branches = "".join(f"#elif LEVEL == {i}\nint f{i}(void);\n" for i in range(1, 300))
+    src = f"#if LEVEL == 0\nint f0(void);\n{branches}#else\nint last(void);\n#endif\n"
+    out = extract_file(detect("levels.h"), src.encode(), "levels.h")
+    assert not out.get("too_deep")
+    assert len(out["symbols"]) == 301

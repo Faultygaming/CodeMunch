@@ -76,6 +76,9 @@ class Spec:
     imports: node type -> fn(node, source) returning import dicts.
     prefix: fn(root, source, rel_path) returning the qualified-name
       prefix (Java package), or None.
+    chained: transparent node types that continue their parent rather
+      than nest in it: tree-sitter puts each `#elif` inside the one
+      before. They are walked in a loop at the parent's depth.
     """
     symbols: Mapping[str, Rule]
     transparent: Mapping[str, Union[str, None]] = field(default_factory=dict)
@@ -85,6 +88,7 @@ class Spec:
     doc_prefixes: tuple = ()
     imports: Mapping[str, ImportFn] = field(default_factory=dict)
     prefix: Union[Callable[[object, bytes, str], Union[str, None]], None] = None
+    chained: frozenset = frozenset()
 
 
 class ParseTimeout(Exception):
@@ -208,10 +212,18 @@ class _Walker:
         if depth > MAX_DEPTH:
             self.too_deep = True
             return
-        kids = holder.children
-        for i, c in enumerate(kids):
-            if c.is_named:
+        chained = self.spec.chained
+        while holder is not None:
+            kids = holder.children
+            nxt = None
+            for i, c in enumerate(kids):
+                if not c.is_named:
+                    continue
+                if c.type in chained and nxt is None:
+                    nxt = c
+                    continue
                 self.visit(c, parent, path, depth, place or (kids, i))
+            holder, place = nxt, None
 
     def visit(self, node, parent: int | None, path: tuple, depth: int = 0,
               place=None) -> None:

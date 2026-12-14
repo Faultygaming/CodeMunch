@@ -12,6 +12,7 @@ from codemunch.langs import _cfamily as cf
 SPEC = Spec(
     symbols=cf.SYMBOLS,
     transparent=cf.TRANSPARENT,
+    chained=cf.CHAINED,
     wrappers=cf.WRAPPERS,
     comments=cf.COMMENTS,
     doc_prefixes=cf.DOC_PREFIXES,

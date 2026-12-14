@@ -84,8 +84,13 @@ class Indexer:
                  "too_big": 0}
         try:
             t0 = time.monotonic()
+            # A parse timeout is wall clock (suspend, load), so such a
+            # file is parsed again on the next run even if unchanged.
             known = {r[0]: (r[1], r[2], r[3]) for r in conn.execute(
-                "SELECT path, size, mtime_ns, sha256 FROM files")}
+                "SELECT path, size, mtime_ns, sha256 FROM files "
+                "WHERE status != 'parse_timeout'")}
+            retry = {r[0] for r in conn.execute(
+                "SELECT path FROM files WHERE status = 'parse_timeout'")}
             known_big = {r[0]: (r[1], r[2]) for r in conn.execute(
                 "SELECT path, size, mtime_ns FROM skipped_files")}
             seen: set[str] = set()
@@ -142,7 +147,7 @@ class Indexer:
 
             # Past the file cap, files not reached are unseen, not deleted.
             if not stats.get("truncated"):
-                for old in known.keys() - seen:
+                for old in (known.keys() | retry) - seen:
                     conn.execute("DELETE FROM files WHERE path=?", (old,))
                     stats["deleted"] += 1
                 for old in known_big.keys() - seen_big:
