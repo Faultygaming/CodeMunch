@@ -36,6 +36,34 @@ def _is_binary(data: bytes) -> bool:
     return b"\0" in data[:SNIFF_BYTES]
 
 
+_O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+
+
+def _read_regular(full: str, expect: os.stat_result) -> bytes | None:
+    """Read at most MAX_FILE_BYTES + 1 bytes of a regular file.
+
+    Refuses a symlink in the last component, and a file that changed
+    identity since `expect` was taken with lstat.
+    """
+    try:
+        fd = os.open(full, os.O_RDONLY | _O_NOFOLLOW | getattr(os, "O_BINARY", 0))
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if (not stat.S_ISREG(st.st_mode) or st.st_ino != expect.st_ino
+                or st.st_dev != expect.st_dev):
+            return None
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            return fh.read(MAX_FILE_BYTES + 1)
+    except OSError:
+        return None
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
 class Indexer:
     """Index a repository on demand. Re-runnable; incremental."""
 
@@ -90,10 +118,8 @@ class Indexer:
                     seen.add(rel)
                     stats["skipped"] += 1
                     continue
-                try:
-                    with open(full, "rb") as fh:
-                        data = fh.read(MAX_FILE_BYTES + 1)
-                except OSError:
+                data = _read_regular(full, st)
+                if data is None:
                     stats["skipped"] += 1
                     continue
                 if _is_binary(data):
@@ -128,18 +154,14 @@ class Indexer:
     def reindex_file(self, rel: str) -> str:
         """Re-read one file already in the index.
 
-        Returns "indexed", "gone" (deleted, binary or not a regular
-        file) or "too_big".
+        Returns "indexed", "gone" (deleted, binary, skipped by the
+        filters, or not a regular file inside the root) or "too_big".
         """
         conn = open_index(index_path(self.root))
         try:
             conn.execute("DELETE FROM files WHERE path=?", (rel,))
-            full = self.root / rel
-            try:
-                st = os.lstat(full)
-            except OSError:
-                st = None
-            if st is None or not stat.S_ISREG(st.st_mode):
+            st = self.lstat_checked(rel)
+            if st is None:
                 conn.commit()
                 return "gone"
             if st.st_size > MAX_FILE_BYTES:
@@ -149,12 +171,8 @@ class Indexer:
                     (rel, st.st_size, st.st_mtime_ns))
                 conn.commit()
                 return "too_big"
-            try:
-                data = full.read_bytes()
-            except OSError:
-                conn.commit()
-                return "gone"
-            if _is_binary(data):
+            data = _read_regular(str(self.root / rel), st)
+            if data is None or len(data) > MAX_FILE_BYTES or _is_binary(data):
                 conn.commit()
                 return "gone"
             self._index_one(conn, rel, data, st.st_size, st.st_mtime_ns,
@@ -163,6 +181,48 @@ class Indexer:
             return "indexed"
         finally:
             conn.close()
+
+    def lstat_checked(self, rel: str) -> os.stat_result | None:
+        """lstat of a regular file at rel, or None when rel is unsafe.
+
+        Paths read back from index.db are untrusted: the file sits in
+        the repo and anyone can edit it. rel must be a plain relative
+        path, must not be skipped by the walker's filters, and no
+        component may be a symlink.
+        """
+        if not isinstance(rel, str) or not rel or "\0" in rel or "\\" in rel:
+            return None
+        parts = rel.split("/")
+        if rel.startswith("/") or any(p in ("", ".", "..") for p in parts):
+            return None
+        if os.path.isabs(rel) or os.path.splitdrive(rel)[0]:
+            return None
+        for i in range(1, len(parts)):
+            if self.filter.skip_dir("/".join(parts[:i])):
+                return None
+        if self.filter.skip_file(rel):
+            return None
+        cur = self.root
+        try:
+            for part in parts[:-1]:
+                cur = cur / part
+                if not stat.S_ISDIR(os.lstat(cur).st_mode):
+                    return None
+            st = os.lstat(cur / parts[-1])
+        except OSError:
+            return None
+        return st if stat.S_ISREG(st.st_mode) else None
+
+    def read_checked(self, rel: str) -> bytes | None:
+        """Contents of rel after lstat_checked, or None. Files over
+        MAX_FILE_BYTES give None too."""
+        st = self.lstat_checked(rel)
+        if st is None or st.st_size > MAX_FILE_BYTES:
+            return None
+        data = _read_regular(str(self.root / rel), st)
+        if data is None or len(data) > MAX_FILE_BYTES:
+            return None
+        return data
 
     def _walk(self) -> Iterator[tuple[str, str]]:
         """Yield (absolute path, forward-slash relative path) for kept files.

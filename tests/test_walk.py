@@ -168,11 +168,13 @@ def test_unchanged_files_are_not_read(tmp_path, monkeypatch):
     Indexer(tmp_path).reindex()
     opened = []
 
-    def spy_open(path, *a, **kw):
-        opened.append(str(path))
-        return open(path, *a, **kw)
+    real_read = indexer_mod._read_regular
 
-    monkeypatch.setattr(indexer_mod, "open", spy_open, raising=False)
+    def spy_read(path, *a, **kw):
+        opened.append(str(path))
+        return real_read(path, *a, **kw)
+
+    monkeypatch.setattr(indexer_mod, "_read_regular", spy_read)
     stats = Indexer(tmp_path).reindex()
     assert opened == []
     assert stats["skipped"] == 2 and stats["indexed"] == 0

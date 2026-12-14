@@ -1,7 +1,6 @@
 """Query layer: SQL → tool response shapes."""
 from __future__ import annotations
 import hashlib
-import os
 import re
 import sqlite3
 from pathlib import Path
@@ -80,6 +79,14 @@ class Query:
         self.db_path = self.root / ".codemunch" / "index.db"
         self.allow_non_repo = allow_non_repo
         self._ready = False
+        self._indexer: Indexer | None = None
+
+    @property
+    def indexer(self) -> Indexer:
+        """One Indexer per query object; it also guards every file read."""
+        if self._indexer is None:
+            self._indexer = Indexer(self.root)
+        return self._indexer
 
     def _conn(self) -> sqlite3.Connection:
         return connect(index_path(self.root))
@@ -105,7 +112,7 @@ class Query:
         current = self._version() == str(SCHEMA_VERSION)
         if not current:
             require_repo(self.root, self.allow_non_repo)
-            Indexer(self.root).reindex()
+            self.indexer.reindex()
         self._ready = True
 
     def index_status(self) -> dict:
@@ -272,10 +279,7 @@ class Query:
                     "kind": found["kind"], "file": found["file"],
                     "start_line": found["start_line"],
                     "end_line": found["end_line"]}
-            try:
-                data = (self.root / found["file"]).read_bytes()
-            except OSError:
-                data = None
+            data = self.indexer.read_checked(found["file"])
             if data is not None and hashlib.sha256(data).hexdigest() == found["sha256"]:
                 result = self._source(found, data, include_decorators)
                 notes = self._notes(found)
@@ -286,7 +290,7 @@ class Query:
                 return result
             if attempt == 1:
                 break
-            outcome = Indexer(self.root).reindex_file(found["file"])
+            outcome = self.indexer.reindex_file(found["file"])
             if outcome == "gone":
                 return {"id": found["id"], "file": found["file"], "gone": True}
             if outcome == "too_big":
@@ -379,13 +383,10 @@ class Query:
             conn.close()
         if row is None:
             return None
-        try:
-            st = os.stat(self.root / file)
-            if (st.st_size, st.st_mtime_ns) == tuple(row):
-                return None
-        except OSError:
-            pass
-        outcome = Indexer(self.root).reindex_file(file)
+        st = self.indexer.lstat_checked(file)
+        if st is not None and (st.st_size, st.st_mtime_ns) == tuple(row):
+            return None
+        outcome = self.indexer.reindex_file(file)
         return "refreshed" if outcome == "indexed" else outcome
 
     def get_file_outline(self, file: str) -> dict | None:
@@ -529,11 +530,10 @@ class Query:
             if rel in done:
                 continue
             done.add(rel)
-            try:
-                text = (self.root / rel).read_text(encoding="utf-8",
-                                                   errors="replace")
-            except OSError:
+            data = self.indexer.read_checked(rel)
+            if data is None:
                 continue
+            text = data.decode("utf-8", errors="replace")
             hits = [(n, line) for n, line in
                     enumerate(text.splitlines(), start=1) if pattern.search(line)]
             if not hits:
