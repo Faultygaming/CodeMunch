@@ -2,11 +2,14 @@
 
 Golden symbol lists and the slice invariants live in test_langs.py.
 """
+import shutil
 from pathlib import Path
 
 import pytest
 
+from codemunch.indexer import Indexer
 from codemunch.langs import detect, extract_file
+from codemunch.query import Query
 
 LANGS = Path(__file__).parent / "fixtures" / "langs"
 
@@ -58,6 +61,8 @@ def test_typescript_details():
     assert syms["Circle"]["signature"] == "class Circle extends Base"
     assert syms["Circle.grow"]["kind"] == "method"
     assert syms["Base.label"]["docstring"] == "Text shown in tooltips."
+    assert _slice(data, syms["Circle.describe"]).startswith("@Logged()")
+    assert syms["Internal.seed"]["kind"] == "constant"
     ns = syms["Geometry.Units"]
     assert ns["kind"] == "namespace" and ns["name"] == "Units"
     assert syms["Geometry.Units.toPx"]["parent"] == list(syms).index("Geometry.Units")
@@ -120,6 +125,38 @@ def test_lua_details():
     assert _slice(data, syms["DEFAULT_WEIGHT"]).startswith("local DEFAULT_WEIGHT")
     assert "Inventory" not in syms and "json" not in syms
     assert imports == [("dkjson", None, None), ("inventory.util", None, None)]
+
+
+def test_lua_module_table():
+    _, syms, _ = _load("lua/mathx.lua")
+    assert list(syms) == ["M.round", "M.lerp"]
+    assert syms["M.round"]["docstring"] == "Rounds to the nearest integer."
+
+
+def test_lua_skips_odd_assignment_targets():
+    src = b'require("a.b").f = function() end\nlocal T = {}\n'
+    out = extract_file(detect("x.lua"), src, "x.lua")
+    assert out["symbols"] == []
+
+
+def test_kotlin_doc_after_package_line():
+    src = b"package a.b\n\n/** Doc. */\nclass C\n"
+    out = extract_file(detect("C.kt"), src, "C.kt")
+    sym = out["symbols"][0]
+    assert sym["docstring"] == "Doc."
+    assert sym["start_line"] == 3
+
+
+def test_javascript_private_member_ids(tmp_path):
+    root = tmp_path / "repo"
+    shutil.copytree(LANGS / "javascript", root)
+    (root / ".git").mkdir()
+    Indexer(root).reindex()
+    q = Query(root)
+    by_id = q.get_symbol_source("queue.mjs::Queue.#drain")
+    assert by_id["id"] == "queue.mjs::Queue.#drain"
+    assert q.get_symbol_source("Queue.#drain")["id"] == by_id["id"]
+    assert q.get_symbol_source("#drain")["id"] == by_id["id"]
 
 
 def test_gdscript_details():

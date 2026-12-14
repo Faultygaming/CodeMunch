@@ -2,7 +2,8 @@
 
 `function M.f()` and `function M:f()` get the path `M.f`; the colon
 form is a method. `local function f` and `f = function () end` are
-functions. UPPER_CASE assignments, `local` or global, are constants.
+functions. UPPER_CASE assignments, `local` or global, are constants
+unless the value is a table.
 `require "x"` and `require("x")` anywhere in the file are imports.
 `--` comment lines directly above a definition are its docstring.
 """
@@ -13,6 +14,7 @@ from codemunch import engine
 from codemunch.engine import Language, Rule, Spec, text_of
 
 _UPPER = re.compile(r"_*[A-Z][A-Z0-9_]*")
+_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _NAME_TYPES = ("identifier", "dot_index_expression", "method_index_expression")
 
 
@@ -20,7 +22,7 @@ def _segments(name):
     if name is None or name.type not in _NAME_TYPES:
         return None
     parts = text_of(name).replace(":", ".").split(".")
-    return parts if all(parts) else None
+    return parts if all(_IDENT.fullmatch(p) for p in parts) else None
 
 
 def _function_name(node, source):
@@ -52,6 +54,8 @@ def _assign_kind(node, parent_kind):
         return None
     if value.type == "function_definition":
         return "function"
+    if value.type == "table_constructor":
+        return None  # module tables such as `local M = {}`
     name = _sole(node, "name")
     if name is not None and name.type == "identifier" \
             and _UPPER.fullmatch(text_of(name)):

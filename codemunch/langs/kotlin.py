@@ -7,8 +7,8 @@ functions are named without the receiver. Properties count only with
 `const`. Annotations sit inside `modifiers`, so they are part of the
 definition.
 
-The grammar puts a comment that follows the imports inside the last
-`import_header`; `extract` moves a KDoc found there to the definition
+The grammar files a comment that follows the package line or the imports
+under that header; `extract` moves a KDoc found there to the definition
 below it.
 """
 from __future__ import annotations
@@ -106,19 +106,19 @@ SPEC = Spec(
 )
 
 
-def _doc_after_imports(root, source, symbols) -> None:
-    imports = _child(root, "import_list")
-    if imports is None or not imports.named_children:
-        return
-    last = imports.named_children[-1]
-    comment = last.named_children[-1] if last.named_children else None
-    if comment is None or comment.type != "multiline_comment":
-        return
-    if not text_of(comment).startswith("/**"):
-        return
-    after = imports.next_named_sibling
+def _swallowed_doc(root, symbols) -> None:
     first = next((s for s in symbols if s["parent"] is None), None)
-    if after is None or first is None or first["start_byte"] != after.start_byte:
+    if first is None:
+        return
+    after = next((c for c in root.named_children
+                  if c.start_byte == first["start_byte"]), None)
+    holder = after.prev_named_sibling if after is not None else None
+    if holder is None or holder.type not in ("package_header", "import_list"):
+        return
+    comment = holder
+    while comment.named_children and comment.type != "multiline_comment":
+        comment = comment.named_children[-1]
+    if comment.type != "multiline_comment" or not text_of(comment).startswith("/**"):
         return
     if after.start_point.row > comment.end_point.row + 1:
         return
@@ -130,7 +130,7 @@ def _doc_after_imports(root, source, symbols) -> None:
 def extract(source: bytes, rel_path: str) -> dict:
     out = engine.extract("kotlin", SPEC, source, rel_path)
     root = engine.parser_for("kotlin").parse(source).root_node
-    _doc_after_imports(root, source, out["symbols"])
+    _swallowed_doc(root, out["symbols"])
     return out
 
 

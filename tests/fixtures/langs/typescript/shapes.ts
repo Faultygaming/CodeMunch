@@ -58,6 +58,9 @@ export default class Circle extends Base {
     this.r += by;
   };
   @Logged()
+  describe(): string {
+    return "circle";
+  }
   ["computed"](): void {}
 }
 
@@ -66,6 +69,10 @@ export namespace Geometry.Units {
   export function toPx(v: number): number {
     return v;
   }
+}
+
+namespace Internal {
+  export const seed = 7;
 }
 
 declare module "canvas-lib" {

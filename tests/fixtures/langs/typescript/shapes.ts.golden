@@ -17,9 +17,12 @@ method Circle.area
 method Circle.radius
 method Circle.radius#2
 method Circle.grow
+method Circle.describe
 namespace Geometry.Units
 function Geometry.Units.scale
 function Geometry.Units.toPx
+namespace Internal
+constant Internal.seed
 namespace canvas-lib
 function canvas-lib.draw
 interface Window
