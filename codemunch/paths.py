@@ -55,13 +55,18 @@ ALWAYS_PRUNE = frozenset({
 })
 
 # Secrets and compiled binaries. Ignore-file negations can't un-skip these.
+# Matched against the lower-cased path on every OS: `.ENV` and `ID_RSA`
+# are the same files on macOS and Windows, and Windows repos often carry
+# `.PEM` and `.KEY`.
 _BUILTIN_SKIP = [
-    ".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "*.crt", "*.cer",
-    "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "*_rsa", "*_dsa",
+    ".env*", "*.env", "*.pem", "*.key", "*.p12", "*.pfx", "*.crt", "*.cer",
+    "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_ecdsa_sk",
+    "id_ed25519_sk", "*_rsa", "*_dsa",
     "**/.aws/credentials", "**/.ssh/**", "secrets.yaml", "secrets.json",
     # Credential stores of common tools.
     ".netrc", "_netrc", ".npmrc", ".yarnrc.yml", ".pypirc", ".pgpass",
     ".my.cnf", ".s3cfg", ".boto", ".git-credentials", ".htpasswd",
+    "htpasswd", "auth.json",
     ".dockercfg", "**/.docker/config.json", "**/.kube/**", "kubeconfig",
     "*.kubeconfig", "**/.gnupg/**", "**/.cargo/credentials",
     "**/.cargo/credentials.toml", ".vault-token", ".terraformrc",
@@ -72,7 +77,9 @@ _BUILTIN_SKIP = [
     "secrets.toml", "secrets.yml", "secrets.ini", "secrets.env",
     "secrets.properties", "*.secret", "*.secrets",
     "*.keystore", "*.jks", "*.bks",
-    "keystore.properties", "*.p8", "*.ppk", "*.gpg", "*.kdbx", "*.ovpn",
+    "keystore.properties", "*.p8", "*.pk8", "*.pkcs12", "*.jceks", "*.ppk",
+    "*.gpg", "*.pgp", "*.asc", "*.age", "*.kdbx", "*.kdb", "*.psafe3",
+    "*.keychain", "*.keychain-db", "*.ovpn",
     "wg*.conf", "**/wireguard/*.conf",
     "*.pyc", "*.pyo", "*.so", "*.dll", "*.exe", "*.dylib",
 ]
@@ -159,7 +166,8 @@ class FileFilter:
 
     def __init__(self, root: Path, extra_skip: list[str] | None = None):
         self._root = Path(root).resolve()
-        self._builtin = pathspec.GitIgnoreSpec.from_lines(_BUILTIN_SKIP)
+        self._builtin = pathspec.GitIgnoreSpec.from_lines(
+            [p.lower() for p in _BUILTIN_SKIP])
         top = [_spec(extra_skip or []),
                _spec_file(self._root / ".codemunchignore")]
         self._top = [s for s in top if s is not None]
@@ -198,15 +206,16 @@ class FileFilter:
         cached = self._dirs.get(rel_dir)
         if cached is None:
             cached = self._dirs[rel_dir] = (
-                rel_dir.rsplit("/", 1)[-1] in ALWAYS_PRUNE
-                or bool(self._builtin.match_file(rel_dir + "/"))
+                rel_dir.rsplit("/", 1)[-1].lower() in ALWAYS_PRUNE
+                or bool(self._builtin.match_file(rel_dir.lower() + "/"))
                 or self._ignored(rel_dir, is_dir=True))
         return cached
 
     def skip_file(self, rel: str) -> bool:
-        if rel.rsplit("/", 1)[-1] in ALWAYS_PRUNE:
+        low = rel.lower()
+        if low.rsplit("/", 1)[-1] in ALWAYS_PRUNE:
             return True
-        if self._builtin.match_file(rel):
+        if self._builtin.match_file(low):
             return True
         return self._ignored(rel, is_dir=False)
 

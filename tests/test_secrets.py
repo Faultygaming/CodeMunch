@@ -30,6 +30,13 @@ SLACK = "xo" + "xb-" + "1234567890-abcdefghij"
     "secrets.toml", "secrets.ini", "secrets.env", "app.secret", "release.keystore", "upload.jks",
     "keystore.properties", "AuthKey_ABC.p8", "server.ppk", "vault.kdbx",
     "client.ovpn", "wg0.conf", "etc/wireguard/home.conf", ".my.cnf", ".s3cfg",
+    ".envrc", "prod.env", "config/app.env", ".env.local", "keys/private.asc",
+    "backup.pgp", "htpasswd", "auth.json", "vault.kdbx", "release.keystore",
+    "upload.jks", "id_ed25519_sk",
+    # Upper case: the same file on macOS and Windows.
+    ".ENV", "ID_RSA", "certs/SERVER.KEY", "Server.PEM", ".NETRC",
+    "Credentials.json", "Secrets.YAML", "Prod.Env", ".SSH/config",
+    ".GNUPG/pubring.kbx", "KEYS/PRIVATE.ASC",
 ])
 def test_credential_files_are_skipped(tmp_path, rel):
     assert FileFilter(tmp_path).skip_file(rel)
@@ -38,7 +45,8 @@ def test_credential_files_are_skipped(tmp_path, rel):
 @pytest.mark.parametrize("rel", [
     "src/credentials.py", "src/secrets.py", "web/secrets.ts", "docs/secrets.md",
     "docs/tokens.md", "config.yaml", "settings.toml",
-    "app.conf", "Keystore.kt",
+    "app.conf", "Keystore.kt", "src/environment.py", "docs/env.md",
+    "src/Envelope.kt", "src/auth.py", "assets/ascii.txt",
 ])
 def test_ordinary_files_are_kept(tmp_path, rel):
     assert not FileFilter(tmp_path).skip_file(rel)
@@ -134,3 +142,13 @@ def test_server_responses_redact_config_values(tmp_path, monkeypatch):
         json.loads(out)
         assert "abcdefgh12345678" not in out
         assert FAKE not in out
+
+
+@pytest.mark.parametrize("rel", [".ENV", "ID_RSA", ".GIT/config", ".Ssh/id_ed25519"])
+def test_index_rows_in_other_case_are_not_read(tmp_path, rel):
+    """On macOS and Windows a planted `.ENV` row opens the user's `.env`."""
+    (tmp_path / ".git").mkdir()
+    target = tmp_path / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(f"DB_PASSWORD={FAKE}\n")
+    assert Indexer(tmp_path).lstat_checked(rel) is None
