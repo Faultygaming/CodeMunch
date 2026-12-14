@@ -1,0 +1,5 @@
+function demo_add_tool
+macro demo_option
+function demo_win_resources
+function demo_bundle
+macro demo_unix_flags
