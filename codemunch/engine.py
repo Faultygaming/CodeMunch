@@ -34,13 +34,14 @@ class Rule:
     name: the field that holds the name, or fn(node, source) returning
       the name, several path segments (for `Foo::bar` style names), or
       None to skip the node.
-    body: the field that holds the body, or None. The signature ends
-      where the body starts; without a body it is the first line.
+    body: the field that holds the body, fn(node) returning the body
+      node, or None. The signature ends where the body starts; without
+      a body it is the first line.
     container: recurse into the body for member symbols.
     """
     kind: Union[str, KindFn]
     name: Union[str, NameFn] = "name"
-    body: Union[str, None] = "body"
+    body: Union[str, Callable[[object], object], None] = "body"
     container: bool = False
 
 
@@ -171,7 +172,10 @@ class _Walker:
         while outer.parent is not None and outer.parent.type in spec.wrappers:
             outer = outer.parent
         first, doc = self._leading(outer)
-        body = node.child_by_field_name(rule.body) if rule.body else None
+        if callable(rule.body):
+            body = rule.body(node)
+        else:
+            body = node.child_by_field_name(rule.body) if rule.body else None
         idx = len(self.symbols)
         full_path = path + segments
         self.symbols.append({

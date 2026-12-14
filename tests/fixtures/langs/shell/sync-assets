@@ -1,0 +1,6 @@
+#!/bin/sh
+ASSET_ROOT=/srv/assets
+
+sync_all() {
+  echo "$ASSET_ROOT"
+}

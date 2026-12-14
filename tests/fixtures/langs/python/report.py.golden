@@ -1,0 +1,7 @@
+constant PAGE_SIZE
+function render
+class Report
+method Report.title
+method Report.title#2
+class Report.Section
+method Report.Section.lines

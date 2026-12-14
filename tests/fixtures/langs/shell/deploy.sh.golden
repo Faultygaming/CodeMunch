@@ -1,0 +1,10 @@
+constant TARGET_DIR
+constant BUNDLE_NAME
+constant RETRIES
+constant TIMEOUT
+function copy_one
+function cleanup
+function check
+constant VERBOSE
+function trace
+function copy_one#2

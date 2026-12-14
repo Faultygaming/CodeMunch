@@ -1,0 +1,2 @@
+constant ASSET_ROOT
+function sync_all

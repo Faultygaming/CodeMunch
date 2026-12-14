@@ -1,0 +1,34 @@
+constant MAX_SIDE
+constant LABEL
+type Scale
+struct Point
+struct Meters
+enum Shape
+struct Bits
+function platform_name
+function platform_name#2
+impl Point#2
+method Point.new
+method Point.norm
+impl Display for Point
+method Display for Point.fmt
+impl Debug for Meters
+method Debug for Meters.fmt
+impl From for Meters
+method From for Meters.from
+trait Area
+constant Area.SIDES
+type Area.Unit
+method Area.area
+method Area.describe
+module grid
+constant grid.CELLS
+struct grid.Cell
+impl grid.Cell#2
+method grid.Cell.index
+module grid.inner
+function grid.inner.helper
+module tests
+macro square
+function c_area
+function load_all
