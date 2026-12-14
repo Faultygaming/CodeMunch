@@ -304,6 +304,18 @@ def _flag(config: bool):
     return sub
 
 
+# `KEY=v` inside a command line: `docker run -e DB_PASSWORD=x`,
+# `PGPASSWORD=x psql`, `--from-literal=password=x`, `:_authToken=x`.
+_INLINE = re.compile(
+    r"(?<=[\s\"'=:/])([A-Za-z_][\w.-]{0,99})=([^\s\"'`;|&)<>]+)")
+
+
+def _inline(m: re.Match) -> str:
+    if not _is_key(m.group(1), True) or _exempt(m.group(2), m.group(1), True):
+        return m.group(0)
+    return f"{m.group(1)}={_MASK}"
+
+
 # Config lines: `KEY=v`, `key: v`, `export KEY=v`, `- KEY=v`,
 # `ENV KEY=v`, `KEY := v` (Make), `"key": 123`, `requirepass v`.
 _LINE = re.compile(
@@ -330,20 +342,54 @@ def _line_value(value: str) -> tuple[str, str]:
     return stripped, tail
 
 
-def _config_line(body: str) -> tuple[str, int | None]:
-    """Masked line, and the key's indent when a YAML block scalar opens."""
+# YAML anchors and tags before a value: `&pw x`, `!!str x`.
+_YAML_PROPS = re.compile(r"(?:[&!][^\s]{0,100}[ \t]+){1,4}")
+# A mapping key or list item: the line after `password:` opens a map.
+_YAML_NODE = re.compile(r"[ \t]*(?:[-?](?:[ \t]|$)|[\"']?[\w.-]{1,100}[\"']?[ \t]*:(?:[ \t]|$))")
+
+
+def _space_ok(m: re.Match, value: str) -> bool:
+    """`key value` with a space: redis directives, Dockerfile `ENV K v`,
+    `.yarnrc` `"key" "v"`, `.properties` `db.password v`."""
+    key = m.group(3)
+    if key.lower() in _SPACE_KEYS or "ENV" in m.group(1).split():
+        return True
+    if m.group(2) and value[:1] in ("\"", "'"):
+        return True
+    return "." in key and value.strip() != "" and len(value.split()) == 1
+
+
+def _config_line(body: str) -> tuple[str, object]:
+    """Masked line, and what follows: an int indent when a YAML block
+    scalar opens, ("next", indent) when the value may be on the next
+    line, ("until", quote) inside a TOML multi-line string."""
     m = _LINE.match(body)
     if m is None:
         return body, None
     key, sep, value = m.group(3), m.group(4), m.group(5)
-    if sep.strip() == "" and key.lower() not in _SPACE_KEYS:
+    if sep.strip() == "" and not _space_ok(m, value):
         return body, None
     if not _is_key(key, True) and key.lower() not in _SPACE_KEYS:
         return body, None
     head = body[:m.start(5)]
+    props = _YAML_PROPS.match(value)
+    if props and not value.startswith("!="):
+        head, value = head + props.group(0), value[props.end():]
     if value[:1] in ("|", ">") and (value[1:].strip() == ""
                                      or value[1:].strip() in ("-", "+")):
         return body, len(m.group(1))
+    if value.strip() == "" and sep.strip() == ":":
+        return body, ("next", len(m.group(1)))
+    if value[:3] in ('"""', "'''"):
+        close = value.find(value[:3], 3)
+        if close == -1:
+            rest = value[3:]
+            return (f"{head}{value[:3]}{_MASK if rest.strip() else rest}",
+                    ("until", value[:3]))
+        inner = value[3:close]
+        if not inner or _exempt(inner, key, True):
+            return body, None
+        return f"{head}{value[:3]}{_MASK}{value[close:]}", None
     if value[:1] in ("\"", "'"):
         close = value.find(value[0], 1)
         inner = value[1:] if close == -1 else value[1:close]
@@ -359,23 +405,37 @@ def _config_line(body: str) -> tuple[str, int | None]:
 
 def _config_lines(text: str) -> str:
     out = []
-    block = None  # indent of a credential key whose block scalar follows
+    state = None
     for line in text.splitlines(keepends=True):
         body = line.rstrip("\r\n")
         end = line[len(body):]
-        if block is not None:
+        if state is not None:
             indent = len(body) - len(body.lstrip(" \t"))
+            if isinstance(state, tuple) and state[0] == "until":
+                close = body.find(state[1])
+                if close == -1:
+                    out.append((_MASK if body.strip() else body) + end)
+                    continue
+                state = None
+                out.append((_MASK if body[:close].strip() else "") + body[close:] + end)
+                continue
             if not body.strip():
                 out.append(line)
                 continue
-            if indent > block:
+            if isinstance(state, tuple):
+                # "next": a YAML plain scalar, not a map. YAML indents
+                # with spaces only; a tab is a Make recipe.
+                state = None if (indent <= state[1] or "\t" in body[:indent]
+                                 or _YAML_NODE.match(body)
+                                 or body.lstrip().startswith("#")) else state[1]
+            if state is not None and indent > state:
                 out.append(body[:indent] + _MASK + end)
                 continue
-            block = None
+            state = None
         if not _HINT.search(body):
             out.append(line)
             continue
-        body, block = _config_line(body)
+        body, state = _config_line(body)
         out.append(body + end)
     return "".join(out)
 
@@ -440,6 +500,7 @@ def redact(text: str, mode: str = CODE) -> str:
             line = _QUOTED.sub(quoted, line)
             line = _FLAG.sub(flag, line)
             if config:
+                line = _INLINE.sub(_inline, line)
                 line = _FLOW.sub(_flow, line)
                 line = _XML.sub(_xml, line)
         out.append(line)

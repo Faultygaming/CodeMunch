@@ -98,6 +98,18 @@ LEAKS = [
     (CONFIG, f"GITHUB_TOKEN_RO={PW}\n", PW),
     (CONFIG, f"PASSWORD2={PW}\n", PW),
     (CODE, f'DB_PASSWORD_PROD = "{PW}"\n', PW),
+    # Third review: config forms.
+    (CONFIG, f"docker run -e POSTGRES_PASSWORD={PW} pg\n", PW),
+    (CONFIG, f"PGPASSWORD={PW} psql -h db\n", PW),
+    (CONFIG, f"kubectl create secret generic db --from-literal=password={PW}\n", PW),
+    (CONFIG, f'RUN echo "//registry.example.org/:_authToken={PW}" > .npmrc\n', PW),
+    (CONFIG, f"ENV DB_PASSWORD {PW}\n", PW),
+    (CONFIG, f"db.password {PW}\n", PW),
+    (CONFIG, f"password: &pw {PW}\n", PW),
+    (CONFIG, f"password: !!str {PW}\n", PW),
+    (CONFIG, f"db:\n  password:\n    {PW}\n", PW),
+    (CONFIG, f'password = """\n{PW}\n"""\n', PW),
+    (CONFIG, f'password = """{PW}"""\n', PW),
 ]
 
 
@@ -250,6 +262,8 @@ secret: ~
 token: null
 auth: false
 password:
+  min_length: 12
+  # rotated monthly
 secretKeyRef: {name: db, key: password}
 export TOKEN_FILE=/etc/app/token
 local token="$1"
@@ -267,6 +281,10 @@ PASS="\\033[32mPASS\\033[0m"
 "forgot_password": "Forgot your password?",
 <add key="PasswordMinLength" value="12" />
 bypass: true
+test-pass:
+\t@echo pass
+password: *default_pw
+Run `make` and set the token in the dashboard.
 """
 
 
@@ -331,6 +349,10 @@ ADVERSARIAL = {
     "block scalar": "token: |\n" + _fill("  x\n"),
     "connection strings": _fill(";password="),
     "webhooks": _fill("hooks.slack.com/services/"),
+    "inline assignments": _fill(" password="),
+    "yaml properties": "password: " + _fill("&a "),
+    "multi-line string": 'password = """\n' + _fill("x\n"),
+    "next-line scalar": "password:\n" + _fill("  x\n"),
 }
 
 
