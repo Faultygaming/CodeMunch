@@ -26,7 +26,7 @@ This project assumes:
 
 ## What we do NOT guarantee
 
-- We do not sandbox tree-sitter. A malicious tree-sitter grammar could in principle do anything Python can do. `pyproject.toml` sets `tree-sitter-language-pack` and `tree-sitter` floors at the tested versions, below 1.0, and we trust the upstream packages.
+- We do not sandbox tree-sitter. A malicious tree-sitter grammar could in principle do anything Python can do. `pyproject.toml` sets floors for `tree-sitter-language-pack` (the tested version) and `tree-sitter` (the pack's own floor), both below 1.0, and we trust the upstream packages.
 - We do not encrypt the SQLite index. It contains symbol names, signatures, and source slices for indexed code - treat it as you'd treat a copy of the source.
 - The redaction regexes are heuristics. They catch common patterns; they will not catch every conceivable secret. Defense is layered (file-skip first, then redaction).
 - `find_references` is approximate. It can miss references via dynamic dispatch / reflection.

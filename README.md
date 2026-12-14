@@ -21,7 +21,7 @@ deliberately omitted.
 
 ## Status
 
-- Symlink and FIFO tests skip where the OS lacks them
+- 375 tests; symlink and FIFO tests skip where the OS lacks them
 - Benchmark suite under `bench/` runs against a target repo and reports
   bytes-saved vs full-file baseline (see [Benchmark](#benchmark))
 - Source grep + runtime socket tripwire both confirm zero egress
