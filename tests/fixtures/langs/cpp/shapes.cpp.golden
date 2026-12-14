@@ -3,6 +3,7 @@ constant (anonymous).kUnnamed
 function (anonymous).bump
 namespace geo
 method geo.Shape.Shape
+method geo.Shape.~Shape
 method geo.Shape.label
 method geo.Shape.operator bool
 method geo.Box.get

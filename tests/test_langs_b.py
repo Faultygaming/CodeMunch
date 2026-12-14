@@ -131,9 +131,32 @@ def test_make_details():
     data, syms, imports = _by_path("make/Makefile")
     assert ".PHONY" not in syms
     assert syms["check"]["signature"] == "check lint: demo"
+    assert syms["lint"]["start_byte"] == syms["check"]["start_byte"]
+    assert "demo$(EXE)" in syms
     assert syms["all"]["docstring"] == "Default target."
     assert syms["PREFIX"]["start_line"] == syms["PREFIX"]["end_line"] == 4
     usage = syms["USAGE"]
     assert data[usage["start_byte"]:usage["end_byte"]].endswith(b"endef")
     assert syms["EXE#2"]["kind"] == "constant"
     assert imports == [("config.mk", None)]
+
+
+def test_make_block_after_recipe():
+    data, syms, imports = _by_path("make/rules.mk")
+    # The grammar puts the ifneq block inside main.o's recipe.
+    assert syms["DEPS_LOADED"]["parent"] is None
+    assert syms["main.o"]["end_line"] == 9
+    assert syms["draw.o"]["start_line"] == syms["main.o"]["start_line"] == 7
+    assert syms["main.o"]["docstring"] == (
+        "Objects and the dependency files next to them.")
+    assert "$(APP)" in syms
+    assert imports == [("deps.mk", None)]
+
+
+def test_cpp_defaulted_and_function_references():
+    syms = _extract("d.cpp", "struct F { F(); };\nF::F() = default;\n"
+                             "int (&fr)(int) = g;\nint &ref();\n")
+    assert syms["F.F#2"]["kind"] == "method"
+    assert syms["F.F#2"]["signature"] == "F::F() = default;"
+    assert "fr" not in syms
+    assert syms["ref"]["kind"] == "declaration"

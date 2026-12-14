@@ -1,0 +1,7 @@
+constant APP
+constant OBJS
+function $(APP)
+function main.o
+function draw.o
+constant DEPS_LOADED
+function distclean

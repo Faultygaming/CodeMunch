@@ -77,7 +77,8 @@ def declarator_name(node):
         if t in _NAME_NODES:
             return node, last == "function_declarator" or t == "operator_cast"
         if t in ("function_declarator", "pointer_declarator",
-                 "array_declarator", "abstract_function_declarator"):
+                 "reference_declarator", "array_declarator",
+                 "abstract_function_declarator"):
             last = t
         node = _inner(node)
     return None, False
@@ -194,6 +195,20 @@ def _define_kind(node, parent_kind):
     return "constant" if node.child_by_field_name("value") is not None else None
 
 
+def _defaulted_name(node, source):
+    """`Foo::Foo() = default;` at namespace scope parses as an expression."""
+    expr = node.named_children[0] if node.named_children else None
+    if expr is None or expr.type != "assignment_expression":
+        return None
+    right = expr.child_by_field_name("right")
+    left = expr.child_by_field_name("left")
+    if right is None or text_of(right) not in ("default", "delete") or \
+            left is None or left.type != "call_expression":
+        return None
+    segs = name_segments(left.child_by_field_name("function"))
+    return segs if len(segs) > 1 else None
+
+
 def _include(node, source) -> list:
     path = node.child_by_field_name("path")
     if path is None:
@@ -219,6 +234,8 @@ SYMBOLS = {
                                  container=True),
     "type_definition": Rule(kind="type", name=_typedef_name, body=None),
     "alias_declaration": Rule(kind="type", body=None),
+    "expression_statement": Rule(kind="method", name=_defaulted_name,
+                                 body=None),
     "preproc_def": Rule(kind=_define_kind, body=None),
     "preproc_function_def": Rule(kind="macro", body=None),
 }
