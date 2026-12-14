@@ -86,6 +86,10 @@ LEAKS = [
     (CODE, f'$password = "{PW}"\n', PW),
     (CODE, f'connect(password="{PW}")\n', PW),
     (CODE, f'"{"a" * 180}","password":"Zq8{PW}"', PW),
+    (CODE, f'conn = "Server=db;User Id=sa;Password={PW};"', PW),
+    (CODE, f"sshpass -p {PW} ssh host", PW),
+    (CODE, "https://hooks.slack.com/services/T0000/B0000/" + PW, PW),
+    (CONFIG, f"credentials: {PW}\n", PW),
 ]
 
 
@@ -302,6 +306,8 @@ ADVERSARIAL = {
     "flow": "{" + _fill("password: b,"),
     "type annotation": "token" + _fill(": a"),
     "block scalar": "token: |\n" + _fill("  x\n"),
+    "connection strings": _fill(";password="),
+    "webhooks": _fill("hooks.slack.com/services/"),
 }
 
 

@@ -57,7 +57,7 @@ _WORDS = frozenset({
 # Too common in code to count alone there (`render_pass`, JSX `key=`,
 # `auth="basic"`, `private: true`): config mode only, except a `key`
 # with a qualifier such as `api_key` or `signingKey`.
-_CONFIG_WORDS = frozenset({"pass", "key", "auth", "private"})
+_CONFIG_WORDS = frozenset({"pass", "key", "auth", "private", "credentials"})
 _KEY_QUALIFIERS = frozenset({
     "api", "access", "secret", "private", "signing", "sign", "encryption",
     "encrypt", "decryption", "master", "client", "app", "auth", "license",
@@ -101,6 +101,8 @@ _PATH = re.compile(r"(?:/|\./|\.\./|~/)[\w./-]*$")
 _ENV_NAME = re.compile(r"[A-Z][A-Z_]*$")
 _PLAIN_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,30}://[^@\s]*$")
 _SMALL_NUMBER = re.compile(r"\d{1,3}$")
+# A call or subscript: `getItem("x")`, `os.environ["X"]`.
+_CALL = re.compile(r"[A-Za-z_][\w.]*[\[(]")
 # Kubernetes label keys: `key: app.kubernetes.io/name`.
 _LABEL_KEY = re.compile(r"[a-z0-9][a-z0-9.-]*\.[a-z]{2,}/[A-Za-z0-9._-]+$")
 _LOWER_WORDS = re.compile(r"[a-z]+(?:[ _-][a-z]+)*$")
@@ -114,7 +116,7 @@ def _exempt(value: str, key: str, config: bool) -> bool:
         return True
     if (_PLACEHOLDER.match(v) or _PATH.match(v) or _ENV_NAME.match(v)
             or _PLAIN_URL.match(v) or _SMALL_NUMBER.match(v)
-            or _LABEL_KEY.match(v)):
+            or _LABEL_KEY.match(v) or _CALL.match(v)):
         return True
     if not config:
         if len(v) < 4:
@@ -172,6 +174,13 @@ _TOKEN = re.compile(
     r"|(?:AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Z])"
     r"|eyJ[A-Za-z0-9_-]{4,}\.eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}"
     r")")
+# Webhook URLs carry their secret in the path.
+_WEBHOOK = re.compile(
+    r"(?<![\w.-])((?:hooks\.slack\.com/services|discord(?:app)?\.com/api/webhooks)/)"
+    r"([A-Za-z0-9_/-]{8,})")
+# `;Password=x` in a connection string; `sshpass -p x`.
+_CONN_PASSWORD = re.compile(r"(?i)(;[ \t]*(?:password|pwd)[ \t]*=[ \t]*)([^;\"'\s<][^;\"'\n]*)")
+_SSHPASS = re.compile(r"(?<![\w-])(sshpass[ \t]+-p[ \t]*)([^\s\"'$<][^\s\"']*)")
 
 
 def _token(m: re.Match) -> str:
@@ -365,6 +374,9 @@ def redact(text: str, mode: str = CODE) -> str:
     text = _key_blocks(text)
     text = _TOKEN.sub(_token, text)
     text = _URL_USERINFO.sub(_url, text)
+    text = _WEBHOOK.sub(r"\1<REDACTED:token>", text)
+    text = _CONN_PASSWORD.sub(r"\1<REDACTED:credential>", text)
+    text = _SSHPASS.sub(r"\1<REDACTED:credential>", text)
     text = _AUTH_HEADER.sub(r"\1<REDACTED:auth>", text)
     text = _BEARER.sub(r"\1<REDACTED:auth>", text)
     text = _AWS_SECRET.sub(r"\1<REDACTED:aws_secret>", text)
