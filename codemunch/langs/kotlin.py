@@ -81,6 +81,14 @@ def _package(root, source, rel_path):
     return text_of(_child(header, "identifier")) or None if header else None
 
 
+def _class_body_error(node):
+    """`class A { fun f() {} }` on one line parses as an ERROR inside
+    the class body that still holds whole members; walk it. A
+    top-level ERROR holds only fragments, so it is skipped."""
+    parent = node.parent
+    return node if parent is not None and parent.type == "class_body" else None
+
+
 SPEC = Spec(
     symbols={
         "class_declaration": Rule(kind=_class_kind, name=_type_name,
@@ -98,7 +106,7 @@ SPEC = Spec(
         "property_declaration": Rule(kind="constant", name=_const_name,
                                      body=None),
     },
-    transparent={"import_list": None},
+    transparent={"import_list": None, "ERROR": _class_body_error},
     comments=frozenset({"multiline_comment", "line_comment"}),
     doc_prefixes=("/**",),
     imports={"import_header": _import},

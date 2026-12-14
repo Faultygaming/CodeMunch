@@ -65,6 +65,7 @@ class Spec:
     symbols: node type -> Rule.
     transparent: node type -> body field to recurse into (None: all named
       children) without adding a path segment, e.g. `extern "C" {}`.
+      A callable takes the node and returns the holder, or None to skip.
     wrappers: node types whose single definition takes the wrapper's
       range, e.g. `export X=1` or C++ `template_declaration`.
     leading: sibling node types directly above a definition that belong
@@ -238,7 +239,10 @@ class _Walker:
             return
         if t in spec.transparent:
             field_name = spec.transparent[t]
-            holder = node.child_by_field_name(field_name) if field_name else node
+            if callable(field_name):
+                holder = field_name(node)
+            else:
+                holder = node.child_by_field_name(field_name) if field_name else node
             if holder is not None:
                 self.children(holder, parent, path, depth + 1)
             return

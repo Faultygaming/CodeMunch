@@ -211,3 +211,11 @@ def test_powershell_details():
                        ("./Common.psm1", None, None),
                        ("Archive.Tools", None, None),
                        ("$PSScriptRoot/settings.ps1", None, None)]
+
+
+def test_kotlin_one_line_class_keeps_its_method():
+    out = extract_file(detect("A.kt"), b"class A { fun f() {} }\n", "A.kt")
+    assert [s["path"] for s in out["symbols"]] == ["A", "A.f"]
+    nested = b"class A { class B { fun f() {} } }\n"
+    out = extract_file(detect("A.kt"), nested, "A.kt")
+    assert [s["path"] for s in out["symbols"]] == []
