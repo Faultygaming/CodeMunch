@@ -249,3 +249,29 @@ def test_index_folder_accepts_worktree_pointer(guard):
     _write(guard, {".git": "gitdir: /nowhere\n", "a.py": "x = 1\n"})
     stats = server._dispatch("index_folder", {"path": str(guard)})
     assert stats["indexed"] == 1
+
+
+def test_symlinked_ignore_files_are_not_read(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / ".git" / "info").mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "ign").write_text("kept.txt\n")
+    (repo / "kept.txt").write_text("x\n")
+    try:
+        for name in (".gitignore", ".codemunchignore"):
+            (repo / name).symlink_to(outside / "ign")
+        (repo / ".git" / "info" / "exclude").symlink_to(outside / "ign")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks not supported")
+    assert not FileFilter(repo).skip_file("kept.txt")
+
+
+def test_ignore_file_read_is_capped(tmp_path, monkeypatch):
+    # The tripwire test re-imports codemunch, so patch the module
+    # FileFilter actually came from.
+    monkeypatch.setitem(FileFilter.__init__.__globals__, "IGNORE_FILE_MAX", 16)
+    (tmp_path / ".gitignore").write_text("a.txt\n" + "#" * 64 + "\nb.txt\n")
+    f = FileFilter(tmp_path)
+    assert f.skip_file("a.txt")
+    assert not f.skip_file("b.txt")

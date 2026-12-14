@@ -1,6 +1,7 @@
 """Path safety: allowlist enforcement and normalization."""
 from __future__ import annotations
 import os
+import stat
 from pathlib import Path
 from typing import Iterable
 
@@ -75,6 +76,7 @@ _BUILTIN_SKIP = [
 ]
 
 _SMALL_READ = 4096
+IGNORE_FILE_MAX = 1024 * 1024
 
 
 def _read_text(path: Path, limit: int | None = None) -> str | None:
@@ -92,9 +94,15 @@ def _spec(lines) -> pathspec.PathSpec | None:
 
 
 def _spec_file(path: Path) -> pathspec.PathSpec | None:
-    if not path.is_file():
+    """Patterns from an ignore file. A symlinked ignore file is not
+    read (git stopped following them in 2.32), and reads stop at
+    IGNORE_FILE_MAX."""
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return None
+    except OSError:
         return None
-    text = _read_text(path)
+    text = _read_text(path, IGNORE_FILE_MAX)
     return _spec(text.splitlines()) if text else None
 
 
