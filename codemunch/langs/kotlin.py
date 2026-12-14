@@ -89,6 +89,50 @@ def _class_body_error(node):
     return node if parent is not None and parent.type == "class_body" else None
 
 
+_MISPARSED = {"class": "class", "object": "object", "interface": "interface"}
+
+
+def _misparsed(node):
+    """Stacked annotations on a class followed by another annotated
+    declaration parse as `prefix_expression(annotation, ...,
+    infix_expression("class", Name, lambda_literal))`. Returns the infix
+    node, or None for any other prefix expression."""
+    while node is not None and node.type == "prefix_expression":
+        node = node.named_children[-1] if node.named_children else None
+    if node is None or node.type != "infix_expression":
+        return None
+    kids = node.named_children
+    if (len(kids) == 3 and kids[0].type == kids[1].type == "simple_identifier"
+            and text_of(kids[0]) in _MISPARSED
+            and kids[2].type == "lambda_literal"):
+        return node
+    return None
+
+
+def _misparsed_name(node, source):
+    infix = _misparsed(node)
+    return text_of(infix.named_children[1]) if infix is not None else None
+
+
+def _misparsed_kind(node, parent_kind):
+    infix = _misparsed(node)
+    return _MISPARSED[text_of(infix.named_children[0])] if infix else None
+
+
+def _misparsed_body(node):
+    infix = _misparsed(node)
+    return infix.named_children[2] if infix is not None else None
+
+
+def _lambda_members(node):
+    """Members of a misparsed class body (see `_misparsed`)."""
+    holder = node.parent
+    if holder is not None and holder.parent is not None and \
+            _misparsed(holder.parent) == holder.parent:
+        return node
+    return None
+
+
 SPEC = Spec(
     symbols={
         "class_declaration": Rule(kind=_class_kind, name=_type_name,
@@ -105,8 +149,11 @@ SPEC = Spec(
         "type_alias": Rule(kind="type", name=_type_name, body=None),
         "property_declaration": Rule(kind="constant", name=_const_name,
                                      body=None),
+        "prefix_expression": Rule(kind=_misparsed_kind, name=_misparsed_name,
+                                  body=_misparsed_body, container=True),
     },
-    transparent={"import_list": None, "ERROR": _class_body_error},
+    transparent={"import_list": None, "ERROR": _class_body_error,
+                 "statements": _lambda_members},
     comments=frozenset({"multiline_comment", "line_comment"}),
     doc_prefixes=("/**",),
     imports={"import_header": _import},

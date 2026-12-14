@@ -219,3 +219,35 @@ def test_kotlin_one_line_class_keeps_its_method():
     nested = b"class A { class B { fun f() {} } }\n"
     out = extract_file(detect("A.kt"), nested, "A.kt")
     assert [s["path"] for s in out["symbols"]] == []
+
+
+@pytest.mark.parametrize("src,want", [
+    (b"@A\n@B(1)\nclass C {\n    fun m() {}\n    const val X = 1\n}\n\n"
+     b"@D\nclass E\n",
+     [("class", "C", "@A @B(1) class C"), ("method", "C.m", "fun m()"),
+      ("constant", "C.X", "const val X = 1"), ("class", "E", "@D class E")]),
+    (b'@Entity\n@Table(name = "t")\nclass Row {\n    fun save() {}\n}\n\n'
+     b"@Composable\nfun Screen() {}\n",
+     [("class", "Row", '@Entity @Table(name = "t") class Row'),
+      ("method", "Row.save", "fun save()"),
+      ("function", "Screen", "@Composable fun Screen()")]),
+    (b"@A\n@B\nobject O {\n    fun m() {}\n}\n\n@D\ninterface I\n",
+     [("object", "O", "@A @B object O"), ("method", "O.m", "fun m()"),
+      ("interface", "I", "@D interface I")]),
+    (b"class Outer {\n    @A\n    @B\n    class C {\n        fun m() {}\n"
+     b"    }\n\n    @D\n    class E\n}\n",
+     [("class", "Outer", "class Outer"), ("class", "Outer.C", "@A @B class C"),
+      ("method", "Outer.C.m", "fun m()"), ("class", "Outer.E", "@D class E")]),
+])
+def test_kotlin_stacked_annotations_keep_the_class(src, want):
+    # The grammar reads `@A @B class C {}` before another annotated
+    # declaration as a prefix expression around `class C { ... }`.
+    out = extract_file(detect("K.kt"), src, "K.kt")
+    assert [(s["kind"], s["path"], s["signature"])
+            for s in out["symbols"]] == want
+
+
+def test_annotated_bodiless_class_signature_names_the_class():
+    src = b"@Serializable\ndata class Dto(val a: Int)\n"
+    out = extract_file(detect("D.kt"), src, "D.kt")
+    assert out["symbols"][0]["signature"] == "@Serializable data class Dto(val a: Int)"

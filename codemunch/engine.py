@@ -141,7 +141,12 @@ def signature(source: bytes, start: int, body_start: int | None,
     if body_start is not None and body_start > start:
         raw = source[start:body_start]
     else:
-        raw = source[start:end].split(b"\n", 1)[0]
+        # Annotation lines (`@Serializable`) join the line they annotate.
+        lines = source[start:end].split(b"\n")
+        n = 0
+        while n + 1 < len(lines) and lines[n].lstrip().startswith(b"@"):
+            n += 1
+        raw = b" ".join(lines[:n + 1])
     sig = " ".join(raw.decode("utf-8", errors="replace").split())
     return sig or None
 
