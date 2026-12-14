@@ -1,0 +1,14 @@
+constant RING_CAP
+macro RING_MASK
+type ring_t
+struct stats
+enum ring_state
+type ring_visit_fn
+constant ring_version
+declaration ring_len
+declaration ring_names
+function ring_push
+function ring_len#2
+function ring_log
+function ring_log#2
+function ring_pick

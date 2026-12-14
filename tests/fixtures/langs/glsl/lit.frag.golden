@@ -1,0 +1,11 @@
+declaration vNormal
+declaration vUv
+declaration outColor
+declaration uAlbedo
+struct Lighting
+constant GAMMA
+struct Material
+declaration lambert
+function lambert#2
+function toSrgb
+function main

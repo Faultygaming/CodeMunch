@@ -1,0 +1,14 @@
+constant CC
+constant CFLAGS
+constant OBJS
+constant PREFIX
+constant EXE
+constant EXE#2
+constant USAGE
+function all
+function demo$(EXE)
+function %.o
+function install
+function check
+function lint
+function clean

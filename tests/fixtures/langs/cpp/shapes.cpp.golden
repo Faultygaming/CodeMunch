@@ -1,0 +1,18 @@
+namespace (anonymous)
+constant (anonymous).kUnnamed
+function (anonymous).bump
+namespace geo
+method geo.Shape.Shape
+method geo.Shape.~Shape
+method geo.Shape.label
+method geo.Shape.operator bool
+method geo.Box.get
+function geo.total_area
+function geo.operator==
+function shapes_count
+function platform_tag
+function platform_tag#2
+function platform_tag#3
+function counter_ref
+method geo.clamp
+method geo.detail.math.reset
