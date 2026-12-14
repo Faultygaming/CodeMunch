@@ -5,7 +5,8 @@ import re
 import sqlite3
 from pathlib import Path
 
-from codemunch.db import SCHEMA_VERSION, connect, index_path, stored_version
+from codemunch.db import (SCHEMA_VERSION, connect, foreign_index, index_path,
+                          stored_version)
 from codemunch.engine import METHOD_PARENTS
 from codemunch.ident import make_id, split_id
 from codemunch.indexer import Indexer, require_repo
@@ -126,6 +127,8 @@ class Query:
             return empty
         if version == "corrupt":
             return {**empty, "corrupt": True}
+        if version == "unknown":
+            raise foreign_index(self.db_path)
         if version != str(SCHEMA_VERSION):
             return {**empty, "schema_outdated": True}
         conn = self._conn()

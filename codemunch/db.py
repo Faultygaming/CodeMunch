@@ -15,6 +15,12 @@ class UnsafeIndexError(Exception):
     """Raised when the index location is a link or holds a foreign file."""
 
 
+def foreign_index(db_path: Path) -> UnsafeIndexError:
+    return UnsafeIndexError(
+        f"{db_path} is a SQLite file codemunch did not write; "
+        "remove it to index")
+
+
 def index_path(root: Path) -> Path:
     """`<root>/.codemunch/index.db`, after checking the way there.
 
@@ -113,9 +119,7 @@ def open_index(db_path: Path) -> sqlite3.Connection:
     _check_files(db_path)
     version = _read_version(db_path)
     if version == "unknown":
-        raise UnsafeIndexError(
-            f"{db_path} is a SQLite file codemunch did not write; "
-            "remove it to index")
+        raise foreign_index(db_path)
     if version is not None and version != str(SCHEMA_VERSION):
         remove_index(db_path)
     conn = connect(db_path)
@@ -125,10 +129,10 @@ def open_index(db_path: Path) -> sqlite3.Connection:
     schema_sql = (
         resources.files("codemunch").joinpath("schema.sql").read_text()
     )
-    conn.executescript(schema_sql)
-    conn.execute(
-        "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)",
-        (str(SCHEMA_VERSION),),
-    )
-    conn.commit()
+    # Tables and the version row commit together. Apart, a crash between
+    # them leaves tables with no version, which reads as a foreign file.
+    conn.executescript(
+        "BEGIN;\n" + schema_sql
+        + "\nINSERT OR REPLACE INTO meta (key, value) "
+        f"VALUES ('schema_version', '{SCHEMA_VERSION}');\nCOMMIT;")
     return conn

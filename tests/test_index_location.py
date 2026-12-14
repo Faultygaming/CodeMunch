@@ -4,7 +4,7 @@ import sqlite3
 
 import pytest
 
-from codemunch.db import UnsafeIndexError
+from codemunch.db import SCHEMA_VERSION, UnsafeIndexError
 from codemunch.indexer import Indexer
 from codemunch.query import Query
 
@@ -108,7 +108,20 @@ def test_foreign_sqlite_file_is_refused_not_deleted(tmp_path):
     _foreign_db(db)
     with pytest.raises(UnsafeIndexError):
         Indexer(repo).reindex()
+    with pytest.raises(UnsafeIndexError):
+        Query(repo).index_status()
     assert _precious(db) == [("keep me",)]
+
+
+def test_schema_and_version_commit_together(tmp_path):
+    from codemunch.db import open_index, stored_version
+    db = tmp_path / ".codemunch" / "index.db"
+    conn = open_index(db)
+    try:
+        assert stored_version(conn) == str(SCHEMA_VERSION)
+        assert not conn.in_transaction
+    finally:
+        conn.close()
 
 
 def test_corrupt_index_is_rebuilt(tmp_path):
