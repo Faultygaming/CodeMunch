@@ -1,0 +1,20 @@
+declaration shapes_count
+namespace geo
+class geo.Shape
+declaration geo.Shape.Shape
+declaration geo.Shape.~Shape
+declaration geo.Shape.area
+declaration geo.Shape.label
+constant geo.Shape.kMaxSides
+declaration geo.Shape.operator bool
+struct geo.Shape.Bounds
+enum geo.Shape.Style
+type geo.Shape.Points
+declaration geo.Shape.dump
+class geo.Box
+declaration geo.Box.get
+method geo.Box.set
+function geo.clamp
+namespace geo.detail.math
+function geo.detail.math.square
+type shape_id
