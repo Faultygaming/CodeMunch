@@ -41,6 +41,41 @@ def test_notes_for_out_of_line_method(tmp_path):
     assert [n["text"] for n in got["notes"]] == ["Call `read` once per frame."]
 
 
+def test_notes_for_cpp_methods_in_a_namespace(tmp_path):
+    repo = _repo(tmp_path, {
+        "widget.hpp": "namespace ui {\nclass Widget {\n    void draw() const;\n"
+                      "};\n}\n",
+        "widget.cpp": "namespace ui {\nvoid Widget::draw() const {}\n}\n",
+        "NOTES.md": "# Notes\n\n## Widget\n\n`draw` renders.\n",
+    })
+    q = Query(repo)
+    for file in ("widget.cpp", "widget.hpp"):
+        got = q.get_symbol_source("ui.Widget.draw", file=file)
+        assert [n["text"] for n in got["notes"]] == ["`draw` renders."], file
+
+
+def test_notes_for_rust_trait_impl_method(tmp_path):
+    repo = _repo(tmp_path, {
+        "p.rs": "struct Point;\nimpl Display for Point {\n"
+                "    fn fmt(&self) {}\n}\n",
+        "NOTES.md": "# Point\n\n`fmt` prints x and y.\n",
+    })
+    got = Query(repo).get_symbol_source("Display for Point.fmt")
+    assert [n["text"] for n in got["notes"]] == ["`fmt` prints x and y."]
+
+
+def test_nested_note_sections_listed_once(tmp_path):
+    repo = _repo(tmp_path, {
+        "db.py": "class Db:\n    pass\n",
+        "NOTES.md": "# Db\n\nOuter.\n\n## Db\n\nInner.\n\n# Other\n\n## Db\n\nThird.\n",
+    })
+    q = Query(repo)
+    got = q.get_symbol_source("Db", file="db.py")
+    assert got["notes"] == ["NOTES.md::Db", "NOTES.md::Other.Db"]
+    bundle = q.get_context_bundle("Db", file="db.py")
+    assert bundle["notes"].count("Inner.") == 1
+
+
 def test_reference_in_id_follows_an_edit(tmp_path):
     repo = _repo(tmp_path, {
         "m.py": "def first():\n    target()\n\ndef second():\n    pass\n",

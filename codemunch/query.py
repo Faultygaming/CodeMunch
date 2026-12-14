@@ -347,26 +347,36 @@ class Query:
         name = found["name"]
         conn = self._conn()
         try:
-            if found["kind"] == "method":
-                row = conn.execute(
-                    "SELECT p.name FROM symbols s JOIN symbols p "
-                    "ON s.parent_id = p.id WHERE s.id = ?", (found["rowid"],)
-                ).fetchone()
-                # Out-of-line `Foo::bar` and Lua `M:bar` have no parent
-                # row; the path still names the owner.
-                segments = found["path"].split(".")
-                owner = row[0] if row else (
+            row = conn.execute(
+                "SELECT p.name, p.kind FROM symbols s JOIN symbols p "
+                "ON s.parent_id = p.id WHERE s.id = ?", (found["rowid"],)
+            ).fetchone()
+            in_class = row is not None and row[1] in METHOD_PARENTS
+            segments = found["path"].split(".")
+            if found["kind"] in ("method", "constructor") or (
+                    found["kind"] == "declaration" and in_class):
+                # Out-of-line `Foo::bar` (also inside a namespace) and Lua
+                # `M:bar` have no class parent; the path still names the
+                # owner.
+                owner = row[0] if in_class else (
                     segments[-2] if len(segments) > 1 else None)
                 if owner is None:
                     return None
-                method, name = name, owner
+                # Rust `impl Display for Point` documents `Point`.
+                method, name = name, owner.rsplit(" for ", 1)[-1]
             elif found["kind"] not in METHOD_PARENTS:
                 return None
-            ids = [make_id(r[0], r[1], r[2]) for r in conn.execute(
-                "SELECT f.path, s.path, s.ordinal FROM symbols s "
-                "JOIN files f ON s.file_id = f.id "
+            rows = conn.execute(
+                "SELECT f.path, s.path, s.ordinal, s.start_line, s.end_line "
+                "FROM symbols s JOIN files f ON s.file_id = f.id "
                 "WHERE s.name = ? AND s.kind = 'section' "
-                "ORDER BY f.path, s.start_line LIMIT ?", (name, MAX_NOTES))]
+                "ORDER BY f.path, s.start_line LIMIT ?",
+                (name, MAX_NOTES)).fetchall()
+            # `# Db` holds a nested `## Db`; list only the outer one.
+            ids = [make_id(r[0], r[1], r[2]) for r in rows
+                   if not any(o is not r and o[0] == r[0] and o[3] <= r[3]
+                              and r[4] <= o[4] and (o[3], o[4]) != (r[3], r[4])
+                              for o in rows)]
         finally:
             conn.close()
         if method is None:
