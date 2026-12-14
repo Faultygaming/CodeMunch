@@ -7,7 +7,8 @@ Token-efficient MCP server for source code retrieval. Returns code at
 Indexes 21 languages (see [Languages](#languages)); every other text file is
 searchable.
 
-Tested on Linux, macOS, and Windows (Python 3.10, 3.12, and 3.14).
+Tested on Linux with Python 3.15. CI runs Linux, macOS and Windows on
+Python 3.10, 3.12 and 3.14.
 
 A clean-room reimplementation of the symbol-retrieval mechanism from
 [`jgravelle/jcodemunch-mcp`](https://github.com/jgravelle/jcodemunch-mcp) — no
@@ -21,7 +22,7 @@ deliberately omitted.
 
 ## Status
 
-- 375 tests; symlink and FIFO tests skip where the OS lacks them
+- 593 tests; symlink and FIFO tests skip where the OS lacks them
 - Benchmark suite under `bench/` runs against a target repo and reports
   bytes-saved vs full-file baseline (see [Benchmark](#benchmark))
 - Source grep + runtime socket tripwire both confirm zero egress
@@ -94,11 +95,12 @@ The walker skips `.git`, `.hg`, `.svn`, `.codemunch`, `node_modules`,
 else follows git's rules: `.gitignore` files at every level and the repo's
 `info/exclude`. An optional `.codemunchignore` at the repo root uses the same
 syntax and overrides them. The built-in secret list (`.env`, keys,
-credentials) can't be un-ignored.
+credentials) matches in any letter case and can't be un-ignored.
 
 Binary files (a NUL byte in the first 8 KiB) are skipped. Files over 500 KiB
 are not read; `index_status` lists them. A parse that runs past 0.5 s plus
-2 ms per KiB stops, and the file is indexed as text without symbols.
+2 ms per KiB stops, and the file is indexed as text without symbols until
+the next run tries again.
 `index_status` lists those files and any whose extraction failed under
 `parse_problems`.
 
