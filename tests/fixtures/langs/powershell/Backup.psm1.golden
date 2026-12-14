@@ -3,7 +3,7 @@ function Remove-OldBackup
 function Select-Large
 function Test-Empty
 class Archive
-method Archive.Archive
+constructor Archive.Archive
 method Archive.Add
 method Archive.Open
 enum Retention

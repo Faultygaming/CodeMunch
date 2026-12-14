@@ -27,6 +27,16 @@ _SYM_COLS = (
 )
 
 
+def _prefer(rows: list, name: str) -> list:
+    """Narrow suffix matches: a row whose path is the text wins, and a
+    constructor gives way to its class (`Store` vs `Store.Store`)."""
+    exact = [r for r in rows if r[2] == name]
+    if exact:
+        return exact
+    other = [r for r in rows if r[5] != "constructor"]
+    return other or rows
+
+
 def _sym_row(r) -> dict:
     keys = ("rowid", "name", "path", "ordinal", "qualified", "kind", "file",
             "start_line", "end_line", "start_byte", "end_byte", "def_byte",
@@ -268,6 +278,7 @@ class Query:
             ).fetchall()
             code = [r for r in rows if r[5] not in _DOC_KINDS]
             rows = code or exact or rows
+            rows = _prefer(rows, name)
         return [_sym_row(r) for r in rows]
 
     def _lookup(self, text: str, file: str | None):

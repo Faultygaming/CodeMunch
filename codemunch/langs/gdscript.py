@@ -36,7 +36,7 @@ def _loads(root) -> list:
 SPEC = Spec(
     symbols={
         "function_definition": Rule(kind="function"),
-        "constructor_definition": Rule(kind="function",
+        "constructor_definition": Rule(kind="constructor",
                                        name=lambda n, s: "_init"),
         "class_definition": Rule(kind="class", container=True),
         "class_name_statement": Rule(kind="class", name=_class_name,

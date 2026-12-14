@@ -203,7 +203,7 @@ def test_powershell_details():
         "Removes archives older than the limit.")
     assert syms["Remove-OldBackup"]["signature"].startswith("function global:")
     assert syms["Select-Large"]["signature"] == "filter Select-Large {"
-    assert syms["Archive.Archive"]["kind"] == "method"
+    assert syms["Archive.Archive"]["kind"] == "constructor"
     assert syms["Archive.Open"]["signature"] == (
         "static [Archive] Open([string]$path) {")
     assert "Archive.Path" not in syms

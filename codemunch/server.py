@@ -30,7 +30,7 @@ def _safe_repo(path: str) -> Path:
 
 
 _KINDS = (
-    "Kinds: function, method, class, struct, enum, interface, trait, impl, "
+    "Kinds: function, method, constructor, class, struct, enum, interface, trait, impl, "
     "module, namespace, object, record, constant, type, macro, declaration, "
     "section, patch, patch_file, job, key."
 )

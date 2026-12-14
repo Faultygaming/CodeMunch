@@ -6,7 +6,7 @@ import stat
 from importlib import resources
 from pathlib import Path
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 INDEX_DIR = ".codemunch"
 _DB_SUFFIXES = ("", "-wal", "-shm", "-journal")
 

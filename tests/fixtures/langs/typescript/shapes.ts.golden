@@ -12,7 +12,7 @@ class Base
 method Base.area
 method Base.label
 class Circle
-method Circle.constructor
+constructor Circle.constructor
 method Circle.area
 method Circle.radius
 method Circle.radius#2

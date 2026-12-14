@@ -1,7 +1,7 @@
 declaration shapes_count
 namespace geo
 class geo.Shape
-declaration geo.Shape.Shape
+constructor geo.Shape.Shape
 declaration geo.Shape.~Shape
 declaration geo.Shape.area
 declaration geo.Shape.label

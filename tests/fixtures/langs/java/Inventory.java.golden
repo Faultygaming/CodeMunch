@@ -1,7 +1,7 @@
 class Inventory
 constant Inventory.MAX_ITEMS
-method Inventory.Inventory
-method Inventory.Inventory#2
+constructor Inventory.Inventory
+constructor Inventory.Inventory#2
 method Inventory.size
 method Inventory.size#2
 method Inventory.compareTo
@@ -16,7 +16,7 @@ method Inventory.Listener.reset
 enum Inventory.Mode
 method Inventory.Mode.isOpen
 record Inventory.Entry
-method Inventory.Entry.Entry
+constructor Inventory.Entry.Entry
 method Inventory.Entry.total
 interface Inventory.Audited
 method Inventory.Audited.reason

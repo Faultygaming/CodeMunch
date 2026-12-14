@@ -93,6 +93,13 @@ def _member_name(node, source):
     return text
 
 
+def _method_kind(node, parent_kind):
+    name = node.child_by_field_name("name")
+    if name is not None and name.type != "string" and text_of(name) == "constructor":
+        return "constructor"
+    return "method"
+
+
 def _namespace_name(node, source):
     name = node.child_by_field_name("name")
     if name is None:
@@ -179,7 +186,7 @@ SPEC = Spec(
         "function_signature": _SIG,
         "class_declaration": Rule(kind="class", container=True),
         "abstract_class_declaration": Rule(kind="class", container=True),
-        "method_definition": Rule(kind="method", name=_member_name),
+        "method_definition": Rule(kind=_method_kind, name=_member_name),
         "method_signature": Rule(kind="method", name=_member_name, body=None),
         "abstract_method_signature": Rule(kind="method", name=_member_name,
                                           body=None),

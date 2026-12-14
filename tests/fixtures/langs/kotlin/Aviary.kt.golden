@@ -1,7 +1,7 @@
 class Cage
 method Cage.add
 method Cage.add#2
-method Cage.constructor
+constructor Cage.constructor
 class Cage.Door
 method Cage.Door.open
 object Cage.Companion

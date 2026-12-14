@@ -99,7 +99,7 @@ SPEC = Spec(
                                  body=_class_body, container=True),
         "function_declaration": Rule(kind="function", name=_function_name,
                                      body=_function_body),
-        "secondary_constructor": Rule(kind="method",
+        "secondary_constructor": Rule(kind="constructor",
                                       name=lambda n, s: "constructor",
                                       body=lambda n: _child(n, "{")),
         "type_alias": Rule(kind="type", name=_type_name, body=None),

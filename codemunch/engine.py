@@ -262,6 +262,13 @@ class _Walker:
             return
         if kind == "function" and parent_kind in METHOD_PARENTS:
             kind = "method"
+        full_path = path + segments
+        # Java, C++ and PowerShell constructors share the class name, so
+        # a bare class name would suffix-match them too. Their own kind
+        # lets lookup rank them below the class.
+        if (kind in ("function", "method", "declaration")
+                and len(full_path) > 1 and full_path[-1] == full_path[-2]):
+            kind = "constructor"
 
         if place is None:
             place = ([node], 0)
@@ -272,7 +279,6 @@ class _Walker:
         else:
             body = node.child_by_field_name(rule.body) if rule.body else None
         idx = len(self.symbols)
-        full_path = path + segments
         self.symbols.append({
             "name": segments[-1],
             "path": ".".join(full_path),

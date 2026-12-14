@@ -4,7 +4,7 @@ declaration healed
 constant SPEED
 constant Projectile
 enum Stance
-function _init
+constructor _init
 function _physics_process
 function sync_health
 function spawn

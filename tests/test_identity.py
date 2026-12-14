@@ -136,3 +136,53 @@ def test_context_bundle_ambiguous_and_by_name(q):
     assert q.get_context_bundle("area")["ambiguous"] is True
     bundle = q.get_context_bundle("a/shapes.py::area")
     assert any(c["file"] == "c/user.py" for c in bundle["callers"])
+
+
+CTOR_FILES = {
+    "src/Store.java": (
+        "package shop;\n\npublic class Store {\n    public Store() {}\n"
+        "    public Store(int n) {}\n    static class Entry {\n"
+        "        Entry() {}\n    }\n}\n"),
+    "src/widget.hpp": (
+        "namespace ui {\nclass Widget {\npublic:\n    Widget();\n"
+        "    void draw() const;\n};\n}\n"),
+    "src/widget.cpp": (
+        '#include "widget.hpp"\nnamespace ui {\nWidget::Widget() {}\n'
+        "void Widget::draw() const {}\n}\n"),
+    "src/Cage.kt": (
+        "package zoo\n\nclass Cage(val n: Int) {\n"
+        "    constructor() : this(1) {}\n}\n"),
+}
+
+
+@pytest.fixture
+def ctor_q(tmp_path):
+    repo = tmp_path / "repo"
+    for rel, text in CTOR_FILES.items():
+        p = repo / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+    Indexer(repo).reindex(force=True)
+    return Query(repo)
+
+
+@pytest.mark.parametrize("name,want", [
+    ("Store", "src/Store.java::Store"),
+    ("Entry", "src/Store.java::Store.Entry"),
+    ("Widget", "src/widget.hpp::ui.Widget"),
+    ("Cage", "src/Cage.kt::Cage"),
+])
+def test_class_name_beats_its_constructors(ctor_q, name, want):
+    res = ctor_q.get_symbol_source(name)
+    assert res.get("id") == want, res
+
+
+def test_constructors_have_their_own_kind(ctor_q):
+    res = ctor_q.get_symbol_source("Store.Store")
+    assert res["ambiguous"] is True
+    assert {m["kind"] for m in res["matches"]} == {"constructor"}
+    assert ctor_q.get_symbol_source("Entry.Entry")["kind"] == "constructor"
+    kinds = {s["id"]: s["kind"] for s in ctor_q.search_symbols("Widget")}
+    assert kinds["src/widget.cpp::ui.Widget.Widget"] == "constructor"
+    assert kinds["src/widget.hpp::ui.Widget.Widget"] == "constructor"
+    assert ctor_q.get_symbol_source("Cage.constructor")["kind"] == "constructor"

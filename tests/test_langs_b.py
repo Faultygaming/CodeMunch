@@ -80,7 +80,7 @@ def test_cpp_header_details():
 def test_cpp_source_details():
     data, syms, _ = _by_path("cpp/shapes.cpp")
     assert syms["(anonymous).bump"]["kind"] == "function"
-    assert syms["geo.Shape.Shape"]["kind"] == "method"
+    assert syms["geo.Shape.Shape"]["kind"] == "constructor"
     label = syms["geo.Shape.label"]
     assert label["kind"] == "method"
     assert label["name"] == "label"
@@ -156,7 +156,7 @@ def test_make_block_after_recipe():
 def test_cpp_defaulted_and_function_references():
     syms = _extract("d.cpp", "struct F { F(); };\nF::F() = default;\n"
                              "int (&fr)(int) = g;\nint &ref();\n")
-    assert syms["F.F#2"]["kind"] == "method"
+    assert syms["F.F#2"]["kind"] == "constructor"
     assert syms["F.F#2"]["signature"] == "F::F() = default;"
     assert "fr" not in syms
     assert syms["ref"]["kind"] == "declaration"
