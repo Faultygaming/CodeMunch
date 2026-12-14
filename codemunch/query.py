@@ -31,7 +31,7 @@ def _sym_row(r) -> dict:
 
 def _brief(d: dict) -> dict:
     return {"id": d["id"], "kind": d["kind"], "file": d["file"],
-            "start_line": d["start_line"], "end_line": d["end_line"],
+            "lines": [d["start_line"], d["end_line"]],
             "signature": d["signature"]}
 
 
@@ -372,10 +372,8 @@ class Query:
                            max_callers: int = 5,
                            file: str | None = None) -> dict | None:
         target = self.get_symbol_source(symbol, file=file)
-        if target is None or target.get("ambiguous"):
+        if target is None or "source" not in target:
             return target
-        if "source" not in target:
-            return {"target": target, "callers": [], "imports_needed": []}
 
         callers = []
         if include_callers:

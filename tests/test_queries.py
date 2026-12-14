@@ -109,7 +109,7 @@ def test_custom_extractor_duplicate_headings(tmp_path, monkeypatch):
     reg = langs._Registry(langs.all_languages() + [extra])
     monkeypatch.setattr(langs, "registry", lambda: reg)
     (tmp_path / ".git").mkdir()
-    (tmp_path / "guide.notes").write_text(NOTES)
+    (tmp_path / "guide.notes").write_bytes(NOTES.encode())
     q = Query(tmp_path)
     outline = q.get_file_outline("guide.notes")
     assert [s["id"] for s in outline["symbols"]] == [
@@ -127,6 +127,9 @@ def test_ambiguity_capped_at_20(tmp_path):
         (tmp_path / f"m{i:02}.sh").write_text("run() { :; }\n")
     res = Query(tmp_path).get_symbol_source("run")
     assert res["count"] == 25 and len(res["matches"]) == 20
+    assert res["matches"][0] == {"id": "m00.sh::run", "kind": "function",
+                                 "file": "m00.sh", "lines": [1, 1],
+                                 "signature": "run()"}
 
 
 def test_refresh_after_rename_and_delete(repo):
@@ -137,7 +140,7 @@ def test_refresh_after_rename_and_delete(repo):
                                                "refreshed": True}
     assert q.get_symbol_source("sync_every")["file"] == "shell/sync-assets"
     script.unlink()
-    assert q.get_symbol_source("sync_every") == {
+    assert q.get_context_bundle("sync_every") == {
         "id": "shell/sync-assets::sync_every", "file": "shell/sync-assets",
         "gone": True}
     assert q.get_symbol_source("sync_every") is None
@@ -205,7 +208,7 @@ def test_find_references_whole_words_and_filters(repo):
     assert refs and all(r["file"] == "rust/geometry.rs" for r in refs)
     assert any(r["file"].endswith(".golden") for r in q.find_references("Point"))
     lines = {r["line"] for r in refs}
-    text = (repo / "rust" / "geometry.rs").read_text().splitlines()
+    text = (repo / "rust" / "geometry.rs").read_text(encoding="utf-8").splitlines()
     assert not any("Points" in text[n - 1] for n in lines)
     norm = next(r for r in q.find_references("sqrt"))
     assert norm["in"] == "rust/geometry.rs::Point.norm"

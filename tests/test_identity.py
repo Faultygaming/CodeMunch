@@ -98,7 +98,7 @@ def test_ambiguous_name(q):
     assert [m["id"] for m in res["matches"]] == ["a/shapes.py::area",
                                                  "b/other.py::area"]
     for m in res["matches"]:
-        assert set(m) == {"id", "kind", "file", "start_line", "end_line",
+        assert set(m) == {"id", "kind", "file", "lines",
                           "signature"}
 
 
