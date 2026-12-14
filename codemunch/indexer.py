@@ -190,26 +190,31 @@ class Indexer:
         finally:
             conn.close()
 
-    def lstat_checked(self, rel: str) -> os.stat_result | None:
-        """lstat of a regular file at rel, or None when rel is unsafe.
+    def path_ok(self, rel: str) -> bool:
+        """True when rel, read back from index.db, could have come from
+        the walker: a plain relative path the filters keep.
 
-        Paths read back from index.db are untrusted: the file sits in
-        the repo and anyone can edit it. rel must be a plain relative
-        path, must not be skipped by the walker's filters, and no
-        component may be a symlink.
+        Paths in index.db are untrusted: the file sits in the repo and
+        anyone can edit it.
         """
         if not isinstance(rel, str) or not rel or "\0" in rel or "\\" in rel:
-            return None
+            return False
         parts = rel.split("/")
         if rel.startswith("/") or any(p in ("", ".", "..") for p in parts):
-            return None
+            return False
         if os.path.isabs(rel) or os.path.splitdrive(rel)[0]:
-            return None
+            return False
         for i in range(1, len(parts)):
             if self.filter.skip_dir("/".join(parts[:i])):
-                return None
-        if self.filter.skip_file(rel):
+                return False
+        return not self.filter.skip_file(rel)
+
+    def lstat_checked(self, rel: str) -> os.stat_result | None:
+        """lstat of a regular file at rel, or None when rel is unsafe:
+        it fails path_ok or a component is a symlink."""
+        if not self.path_ok(rel):
             return None
+        parts = rel.split("/")
         cur = self.root
         try:
             for part in parts[:-1]:

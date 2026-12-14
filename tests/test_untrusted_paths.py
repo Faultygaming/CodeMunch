@@ -102,3 +102,14 @@ def test_refresh_honours_new_ignore_rule(setup):
     q = Query(repo)
     assert q.get_file_outline("notes.txt") == {"file": "notes.txt", "gone": True}
     assert q.find_references("plain") == []
+
+
+@pytest.mark.parametrize("planted", [
+    "sub/../../outside/secret.txt", "notes.txt\x00x", "/etc/hosts", ".env",
+])
+def test_repo_outline_leaves_out_planted_rows(setup, planted):
+    repo, _ = setup
+    _set_path(repo, "notes.txt", planted)
+    tree = Query(repo).get_repo_outline()["tree"]
+    assert repr(planted) not in repr(tree)
+    assert "outside" not in repr(tree) and "etc" not in repr(tree)

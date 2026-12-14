@@ -469,9 +469,10 @@ class Query:
         self._ensure_index()
         conn = self._conn()
         try:
+            # Planted rows (`../x`, NUL, skipped names) are not listed.
             files = [r[0] for r in conn.execute(
                 "SELECT path FROM files ORDER BY path"
-            )]
+            ) if self.indexer.path_ok(r[0])]
             file_count = len(files)
             (sym_count,) = conn.execute(
                 "SELECT count(*) FROM symbols"
