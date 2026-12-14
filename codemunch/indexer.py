@@ -1,9 +1,11 @@
 """Indexer: walk a repo, parse files, and write rows to SQLite."""
 from __future__ import annotations
 import hashlib
+import os
+import stat
 import time
 from pathlib import Path
-from typing import Iterable
+from typing import Iterator
 
 from codemunch.db import open_index
 from codemunch.langs import detect, extract_file
@@ -12,6 +14,26 @@ from codemunch.paths import FileFilter
 MAX_FILE_BYTES = 500 * 1024
 MAX_FILES_PER_REPO = 50_000
 BATCH_SIZE = 100
+SNIFF_BYTES = 8192
+
+
+class NotARepoError(Exception):
+    """Raised when asked to index a directory without `.git`."""
+
+
+def is_repo(root: Path) -> bool:
+    """True when root has `.git`, as a directory or a worktree pointer file."""
+    return (Path(root) / ".git").exists()
+
+
+def require_repo(root: Path, allow_non_repo: bool = False) -> None:
+    if not allow_non_repo and not is_repo(root):
+        raise NotARepoError(
+            f"{root} has no .git; pass allow_non_repo to index it anyway")
+
+
+def _is_binary(data: bytes) -> bool:
+    return b"\0" in data[:SNIFF_BYTES]
 
 
 class Indexer:
@@ -23,78 +45,150 @@ class Indexer:
         self.filter = FileFilter(self.root)
 
     def reindex(self, force: bool = False) -> dict:
-        """Walk repo and (re)index. Returns stats dict."""
+        """Walk repo and (re)index. Returns stats dict.
+
+        A file whose size and mtime match the index is not read. A file
+        over MAX_FILE_BYTES is listed in skipped_files and not read.
+        """
         conn = open_index(self.db_path)
+        stats = {"indexed": 0, "skipped": 0, "deleted": 0, "binary": 0,
+                 "too_big": 0}
         try:
-            indexed, skipped, deleted = 0, 0, 0
             t0 = time.monotonic()
-            existing_paths = self._existing_paths(conn)
+            known = {r[0]: (r[1], r[2], r[3]) for r in conn.execute(
+                "SELECT path, size, mtime_ns, sha256 FROM files")}
+            known_big = {r[0]: (r[1], r[2]) for r in conn.execute(
+                "SELECT path, size, mtime_ns FROM skipped_files")}
             seen: set[str] = set()
-            count = 0
+            seen_big: set[str] = set()
 
-            for file_path in self._walk():
-                count += 1
-                if count > MAX_FILES_PER_REPO:
+            for count, (full, rel) in enumerate(self._walk()):
+                if count >= MAX_FILES_PER_REPO:
+                    stats["truncated"] = True
                     break
-                rel = file_path.relative_to(self.root).as_posix()
-                seen.add(rel)
                 try:
-                    size = file_path.stat().st_size
-                    mtime_ns = file_path.stat().st_mtime_ns
+                    st = os.lstat(full)
                 except OSError:
-                    skipped += 1
+                    stats["skipped"] += 1
                     continue
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                size, mtime_ns = st.st_size, st.st_mtime_ns
                 if size > MAX_FILE_BYTES:
-                    skipped += 1
+                    seen_big.add(rel)
+                    stats["too_big"] += 1
+                    if force or known_big.get(rel) != (size, mtime_ns):
+                        conn.execute(
+                            "INSERT OR REPLACE INTO skipped_files "
+                            "(path, size, mtime_ns, reason) "
+                            "VALUES (?, ?, ?, 'too_big')",
+                            (rel, size, mtime_ns))
                     continue
-                data = file_path.read_bytes()
+                prev = known.get(rel)
+                if (not force and prev is not None
+                        and prev[0] == size and prev[1] == mtime_ns):
+                    seen.add(rel)
+                    stats["skipped"] += 1
+                    continue
+                try:
+                    with open(full, "rb") as fh:
+                        data = fh.read(MAX_FILE_BYTES + 1)
+                except OSError:
+                    stats["skipped"] += 1
+                    continue
+                if _is_binary(data):
+                    stats["binary"] += 1
+                    continue
+                seen.add(rel)
                 sha = hashlib.sha256(data).hexdigest()
-
-                # Incremental skip
-                if not force:
-                    row = conn.execute(
-                        "SELECT size, mtime_ns, sha256 FROM files WHERE path=?",
-                        (rel,),
-                    ).fetchone()
-                    if row and row[0] == size and row[1] == mtime_ns and row[2] == sha:
-                        skipped += 1
-                        continue
+                if not force and prev is not None and prev[2] == sha:
+                    conn.execute(
+                        "UPDATE files SET size=?, mtime_ns=? WHERE path=?",
+                        (size, mtime_ns, rel))
+                    stats["skipped"] += 1
+                    continue
 
                 self._index_one(conn, rel, data, size, mtime_ns, sha)
-                indexed += 1
-                if indexed % BATCH_SIZE == 0:
+                stats["indexed"] += 1
+                if stats["indexed"] % BATCH_SIZE == 0:
                     conn.commit()
 
-            # Prune files no longer present
-            for old in existing_paths - seen:
+            for old in known.keys() - seen:
                 conn.execute("DELETE FROM files WHERE path=?", (old,))
-                deleted += 1
+                stats["deleted"] += 1
+            for old in known_big.keys() - seen_big:
+                conn.execute("DELETE FROM skipped_files WHERE path=?", (old,))
 
             conn.commit()
-            return {
-                "indexed": indexed,
-                "skipped": skipped,
-                "deleted": deleted,
-                "ms": int((time.monotonic() - t0) * 1000),
-            }
+            stats["ms"] = int((time.monotonic() - t0) * 1000)
+            return stats
         finally:
             conn.close()
 
-    def _existing_paths(self, conn) -> set[str]:
-        return {row[0] for row in conn.execute("SELECT path FROM files")}
+    def reindex_file(self, rel: str) -> str:
+        """Re-read one file already in the index.
 
-    def _walk(self) -> Iterable[Path]:
-        """Yield .py files under root, honoring filter."""
-        for p in self.root.rglob("*.py"):
-            if not p.is_file():
-                continue
-            if self.filter.is_skipped(p):
-                continue
-            yield p
+        Returns "indexed", "gone" (deleted, binary or not a regular
+        file) or "too_big".
+        """
+        conn = open_index(self.db_path)
+        try:
+            conn.execute("DELETE FROM files WHERE path=?", (rel,))
+            full = self.root / rel
+            try:
+                st = os.lstat(full)
+            except OSError:
+                st = None
+            if st is None or not stat.S_ISREG(st.st_mode):
+                conn.commit()
+                return "gone"
+            if st.st_size > MAX_FILE_BYTES:
+                conn.execute(
+                    "INSERT OR REPLACE INTO skipped_files "
+                    "(path, size, mtime_ns, reason) VALUES (?, ?, ?, 'too_big')",
+                    (rel, st.st_size, st.st_mtime_ns))
+                conn.commit()
+                return "too_big"
+            data = full.read_bytes()
+            if _is_binary(data):
+                conn.commit()
+                return "gone"
+            self._index_one(conn, rel, data, st.st_size, st.st_mtime_ns,
+                            hashlib.sha256(data).hexdigest())
+            conn.commit()
+            return "indexed"
+        finally:
+            conn.close()
+
+    def _walk(self) -> Iterator[tuple[str, str]]:
+        """Yield (absolute path, forward-slash relative path) for kept files.
+
+        Pruned and ignored directories are never entered. Symlinks are
+        skipped, so nothing outside the root is read.
+        """
+        root = str(self.root)
+        for dirpath, dirnames, filenames in os.walk(root):
+            rel_dir = os.path.relpath(dirpath, root).replace(os.sep, "/")
+            if rel_dir == ".":
+                rel_dir = ""
+            keep = []
+            for d in sorted(dirnames):
+                rel = f"{rel_dir}/{d}" if rel_dir else d
+                if os.path.islink(os.path.join(dirpath, d)):
+                    continue
+                if not self.filter.skip_dir(rel):
+                    keep.append(d)
+            dirnames[:] = keep
+            for name in sorted(filenames):
+                rel = f"{rel_dir}/{name}" if rel_dir else name
+                full = os.path.join(dirpath, name)
+                if os.path.islink(full) or self.filter.skip_file(rel):
+                    continue
+                yield full, rel
 
     def _index_one(self, conn, rel_path, data, size, mtime_ns, sha):
         """Replace rows for one file."""
-        lang = detect(rel_path, data[:256])
+        lang = detect(rel_path, data[:SNIFF_BYTES])
         # Delete prior rows (cascades to symbols/imports via FK)
         conn.execute("DELETE FROM files WHERE path=?", (rel_path,))
         cur = conn.execute(

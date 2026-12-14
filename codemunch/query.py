@@ -4,7 +4,7 @@ import hashlib
 import sqlite3
 from pathlib import Path
 
-from codemunch.db import connect
+from codemunch.db import SCHEMA_VERSION, connect, stored_version
 from codemunch.ident import make_id, split_id
 
 HARD_LIMIT = 500
@@ -39,6 +39,34 @@ class Query:
 
     def _conn(self) -> sqlite3.Connection:
         return connect(self.db_path)
+
+    def index_status(self) -> dict:
+        """Counts from the index as it is; never builds or rebuilds it."""
+        empty = {"file_count": 0, "symbol_count": 0, "indexed_at": 0,
+                 "db_path": str(self.db_path)}
+        if not self.db_path.exists():
+            return empty
+        conn = self._conn()
+        try:
+            version = stored_version(conn)
+            if version != str(SCHEMA_VERSION):
+                return {**empty, "schema_outdated": True}
+            (fc,) = conn.execute("SELECT count(*) FROM files").fetchone()
+            (sc,) = conn.execute("SELECT count(*) FROM symbols").fetchone()
+            (at,) = conn.execute("SELECT max(indexed_at) FROM files").fetchone()
+            languages = dict(conn.execute(
+                "SELECT language, count(*) FROM files GROUP BY language "
+                "ORDER BY count(*) DESC, language"))
+            (big_count,) = conn.execute(
+                "SELECT count(*) FROM skipped_files").fetchone()
+            big = [{"file": r[0], "size": r[1]} for r in conn.execute(
+                "SELECT path, size FROM skipped_files ORDER BY path LIMIT 20")]
+            return {"file_count": fc, "symbol_count": sc,
+                    "indexed_at": at or 0, "db_path": str(self.db_path),
+                    "languages": languages,
+                    "too_big": {"count": big_count, "files": big}}
+        finally:
+            conn.close()
 
     def search_symbols(self, query: str, kind: str | None = None,
                        limit: int = 50) -> list[dict]:

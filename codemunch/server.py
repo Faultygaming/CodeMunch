@@ -13,7 +13,7 @@ from mcp.server import Server
 from mcp.server.stdio import stdio_server
 from mcp.types import Tool, TextContent
 
-from codemunch.indexer import Indexer
+from codemunch.indexer import Indexer, NotARepoError, require_repo
 from codemunch.paths import PathGuard, PathTraversalError
 from codemunch.query import Query
 from codemunch.redact import redact
@@ -30,15 +30,25 @@ def _safe_repo(path: str) -> Path:
 def build_tools() -> list[Tool]:
     return [
         Tool(name="index_folder",
-             description="(Re)index a local repo. Honors .gitignore + built-in skip. Path must be inside an allowed root.",
+             description=(
+                 "(Re)index a local repo. Path must be inside an allowed root "
+                 "and contain .git (file or directory) unless allow_non_repo "
+                 "is true. Honors .gitignore files at every level, "
+                 ".git/info/exclude, .codemunchignore and a built-in secret "
+                 "skip list. Skips binary files; lists files over 500 KiB."),
              inputSchema={
                  "type": "object",
                  "properties": {"path": {"type": "string"},
-                                "force": {"type": "boolean", "default": False}},
+                                "force": {"type": "boolean", "default": False},
+                                "allow_non_repo": {"type": "boolean",
+                                                   "default": False}},
                  "required": ["path"],
              }),
         Tool(name="index_status",
-             description="Index status for repo: file_count, symbol_count, indexed_at, db_path.",
+             description=(
+                 "Index status for repo: file_count, symbol_count, files per "
+                 "language, indexed_at, db_path, and files skipped as too "
+                 "big (first 20)."),
              inputSchema={
                  "type": "object",
                  "properties": {"path": {"type": "string"}},
@@ -138,6 +148,8 @@ def _make_server() -> Server:
             result = _dispatch(name, arguments)
         except PathTraversalError as e:
             result = {"error": "path_traversal", "detail": str(e)}
+        except NotARepoError as e:
+            result = {"error": "not_a_repo", "detail": str(e)}
         except Exception as e:  # last-resort safety net
             result = {"error": "tool_error", "detail": str(e)}
         result = _redact_dict(result)
@@ -149,25 +161,10 @@ def _make_server() -> Server:
 def _dispatch(name: str, args: dict) -> Any:
     if name == "index_folder":
         repo = _safe_repo(args["path"])
+        require_repo(repo, bool(args.get("allow_non_repo", False)))
         return Indexer(repo).reindex(force=bool(args.get("force", False)))
     if name == "index_status":
-        repo = _safe_repo(args["path"])
-        import sqlite3
-        db = repo / ".codemunch" / "index.db"
-        if not db.exists():
-            return {"file_count": 0, "symbol_count": 0,
-                    "indexed_at": 0, "db_path": str(db)}
-        conn = sqlite3.connect(str(db))
-        try:
-            (fc,) = conn.execute("SELECT count(*) FROM files").fetchone()
-            (sc,) = conn.execute("SELECT count(*) FROM symbols").fetchone()
-            row = conn.execute(
-                "SELECT max(indexed_at) FROM files"
-            ).fetchone()
-            return {"file_count": fc, "symbol_count": sc,
-                    "indexed_at": row[0] or 0, "db_path": str(db)}
-        finally:
-            conn.close()
+        return Query(_safe_repo(args["path"])).index_status()
 
     repo = _safe_repo(args["repo_path"])
     q = Query(repo)

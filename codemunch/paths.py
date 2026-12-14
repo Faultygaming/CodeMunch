@@ -46,48 +46,157 @@ class PathGuard:
 
 import pathspec
 
-# Hard-coded skip patterns. Users may extend, never override.
+# Directories never walked, at any depth. A file with one of these
+# names (a worktree's `.git` pointer) is skipped too.
+ALWAYS_PRUNE = frozenset({
+    ".git", ".hg", ".svn", ".codemunch", "node_modules", "__pycache__",
+    ".venv", "venv", ".gradle", ".cxx",
+})
+
+# Secrets and compiled binaries. Ignore-file negations can't un-skip these.
 _BUILTIN_SKIP = [
     ".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "*.crt", "*.cer",
     "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "*_rsa", "*_dsa",
-    ".aws/credentials", ".ssh/**", "secrets.yaml", "secrets.json",
-    ".git/", ".hg/", ".svn/", "node_modules/", "__pycache__/", ".venv/", "venv/",
+    "**/.aws/credentials", "**/.ssh/**", "secrets.yaml", "secrets.json",
     "*.pyc", "*.pyo", "*.so", "*.dll", "*.exe", "*.dylib",
 ]
 
+_SMALL_READ = 4096
+
+
+def _read_text(path: Path, limit: int | None = None) -> str | None:
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read() if limit is None else fh.read(limit)
+    except OSError:
+        return None
+    return data.decode("utf-8", errors="replace").lstrip("\ufeff")
+
+
+def _spec(lines) -> pathspec.PathSpec | None:
+    spec = pathspec.GitIgnoreSpec.from_lines(lines)
+    return spec if spec.patterns else None
+
+
+def _spec_file(path: Path) -> pathspec.PathSpec | None:
+    if not path.is_file():
+        return None
+    text = _read_text(path)
+    return _spec(text.splitlines()) if text else None
+
+
+def _check(spec: pathspec.PathSpec, path: str) -> bool | None:
+    """True: ignored, False: re-included by `!`, None: no pattern matched."""
+    if hasattr(spec, "check_file"):
+        return spec.check_file(path).include
+    result = None
+    for pattern in spec.patterns:
+        if pattern.include is not None and pattern.match_file(path) is not None:
+            result = pattern.include
+    return result
+
+
+def git_info_exclude(root: Path) -> Path | None:
+    """Path of info/exclude for the repo at root, or None.
+
+    In a linked worktree `.git` is a file holding `gitdir: <path>`; that
+    directory's `commondir` file points at the shared git dir.
+    """
+    dotgit = root / ".git"
+    if dotgit.is_dir():
+        gitdir = dotgit
+    elif dotgit.is_file():
+        text = _read_text(dotgit, _SMALL_READ) or ""
+        first = text.splitlines()[0] if text else ""
+        if not first.startswith("gitdir:"):
+            return None
+        target = Path(first[len("gitdir:"):].strip())
+        gitdir = target if target.is_absolute() else root / target
+    else:
+        return None
+    common = gitdir
+    commondir = gitdir / "commondir"
+    if commondir.is_file():
+        rel = (_read_text(commondir, _SMALL_READ) or "").strip()
+        if rel:
+            common = Path(rel) if Path(rel).is_absolute() else gitdir / rel
+    return common / "info" / "exclude"
+
 
 class FileFilter:
-    """Decide whether a file should be skipped during indexing.
+    """Decide which files and directories the indexer skips.
 
-    Combines (in order):
-      1. Built-in skip list (cannot be relaxed)
-      2. .gitignore at root (if present)
-      3. User-added extra patterns
+    Order, first answer wins:
+      1. ALWAYS_PRUNE directory names and the built-in secret list
+      2. `extra_skip`, then the repo-root `.codemunchignore`
+      3. `.gitignore` files, deepest directory first, each relative to
+         its own directory
+      4. `info/exclude` of the repo's git dir
     """
 
     def __init__(self, root: Path, extra_skip: list[str] | None = None):
         self._root = Path(root).resolve()
-        self._builtin = pathspec.PathSpec.from_lines(
-            "gitignore", _BUILTIN_SKIP
-        )
-        gi = self._root / ".gitignore"
-        gi_lines = gi.read_text().splitlines() if gi.exists() else []
-        self._gitignore = pathspec.PathSpec.from_lines("gitignore", gi_lines)
-        self._extra = pathspec.PathSpec.from_lines(
-            "gitignore", extra_skip or []
-        )
+        self._builtin = pathspec.GitIgnoreSpec.from_lines(_BUILTIN_SKIP)
+        top = [_spec(extra_skip or []),
+               _spec_file(self._root / ".codemunchignore")]
+        self._top = [s for s in top if s is not None]
+        exclude = git_info_exclude(self._root)
+        self._bottom = _spec_file(exclude) if exclude is not None else None
+        self._gitignores: dict[str, pathspec.PathSpec | None] = {}
+
+    def _gitignore(self, rel_dir: str) -> pathspec.PathSpec | None:
+        if rel_dir not in self._gitignores:
+            self._gitignores[rel_dir] = _spec_file(
+                self._root / rel_dir / ".gitignore")
+        return self._gitignores[rel_dir]
+
+    def _ignored(self, rel: str, is_dir: bool) -> bool:
+        probe = rel + "/" if is_dir else rel
+        for spec in self._top:
+            verdict = _check(spec, probe)
+            if verdict is not None:
+                return verdict
+        parts = rel.split("/")
+        for depth in range(len(parts) - 1, -1, -1):
+            base = "/".join(parts[:depth])
+            spec = self._gitignore(base)
+            if spec is None:
+                continue
+            verdict = _check(spec, probe[len(base) + 1:] if base else probe)
+            if verdict is not None:
+                return verdict
+        if self._bottom is not None:
+            return bool(_check(self._bottom, probe))
+        return False
+
+    def skip_dir(self, rel_dir: str) -> bool:
+        """rel_dir: forward-slash path from the root, no trailing slash."""
+        if rel_dir.rsplit("/", 1)[-1] in ALWAYS_PRUNE:
+            return True
+        if self._builtin.match_file(rel_dir + "/"):
+            return True
+        return self._ignored(rel_dir, is_dir=True)
+
+    def skip_file(self, rel: str) -> bool:
+        if rel.rsplit("/", 1)[-1] in ALWAYS_PRUNE:
+            return True
+        if self._builtin.match_file(rel):
+            return True
+        return self._ignored(rel, is_dir=False)
 
     def is_skipped(self, path: Path) -> bool:
+        """Check an absolute path, including every directory above it."""
         try:
             rel = Path(path).resolve().relative_to(self._root)
         except ValueError:
             return True  # outside root → not our problem, skip
         rel_posix = rel.as_posix()
-        # Built-in always wins; negations in extra cannot un-skip.
-        if self._builtin.match_file(rel_posix):
-            return True
-        if self._gitignore.match_file(rel_posix):
-            return True
-        if self._extra.match_file(rel_posix):
-            return True
-        return False
+        if rel_posix == ".":
+            return False
+        parts = rel_posix.split("/")
+        for i in range(1, len(parts)):
+            if self.skip_dir("/".join(parts[:i])):
+                return True
+        if Path(path).is_dir():
+            return self.skip_dir(rel_posix)
+        return self.skip_file(rel_posix)
