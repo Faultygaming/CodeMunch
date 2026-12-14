@@ -1,0 +1,14 @@
+object card
+declaration card.score
+declaration card.title
+declaration card.picked
+enum card.Layout
+method card.addPoints
+object card.heading
+object card.meter
+object card.fade
+object card.backdrop
+method card.backdrop.tint
+object card.chosen
+class card.Badge
+declaration card.Badge.caption
