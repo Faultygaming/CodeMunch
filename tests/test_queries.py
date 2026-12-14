@@ -205,3 +205,89 @@ def test_server_dispatch_symbol_and_legacy_arg(repo, monkeypatch):
     assert narrowed["ambiguous"] is True
     status = server._dispatch("index_status", {"path": str(repo)})
     assert status["languages"]["rust"] == 1
+
+
+BURNER = '''\
+class Burner:
+    """Holds the flame."""
+
+    def ignite(self):
+        return True
+
+    def dim(self, level):
+        return level
+'''
+
+BURNER_NOTES = """\
+# Maintainer notes
+
+## `Burner`
+
+Keeps the flame steady.
+- `ignite()` needs a lit match.
+- `dim` lowers the output; see `Burner.dim`.
+- ignite without ticks is not a note.
+
+### Tuning
+
+Call `ignite` once per start.
+
+## Other
+
+`ignite` here belongs to another section.
+"""
+
+
+@pytest.fixture
+def notes_repo(tmp_path):
+    (tmp_path / ".git").mkdir()
+    (tmp_path / "lamp").mkdir()
+    (tmp_path / "lamp" / "burner.py").write_text(BURNER)
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "notes.md").write_text(BURNER_NOTES)
+    (tmp_path / "README.md").write_text("# Burner\n\nTop-level note.\n")
+    return tmp_path
+
+
+def test_notes_for_class(notes_repo):
+    q = Query(notes_repo)
+    res = q.get_symbol_source("Burner")
+    assert res["kind"] == "class"
+    assert res["notes"] == ["README.md::Burner",
+                            "docs/notes.md::Maintainer notes.Burner"]
+    # Sections stay reachable by id and by names no code symbol has.
+    assert q.get_symbol_source("README.md::Burner")["kind"] == "section"
+    assert q.get_symbol_source("Tuning")["kind"] == "section"
+
+
+def test_notes_for_method(notes_repo):
+    q = Query(notes_repo)
+    sec = "docs/notes.md::Maintainer notes.Burner"
+    assert q.get_symbol_source("Burner.ignite")["notes"] == [
+        {"id": sec, "line": 6, "text": "- `ignite()` needs a lit match."},
+        {"id": sec, "line": 12, "text": "Call `ignite` once per start."}]
+    assert [n["line"] for n in q.get_symbol_source("Burner.dim")["notes"]] == [7]
+
+
+def test_notes_follow_edited_markdown(notes_repo):
+    q = Query(notes_repo)
+    q.get_symbol_source("Burner")
+    md = notes_repo / "docs" / "notes.md"
+    md.write_text("# Intro\n\n" + BURNER_NOTES)
+    notes = q.get_symbol_source("Burner.ignite")["notes"]
+    assert [n["line"] for n in notes] == [8, 14]
+
+
+def test_context_bundle_note_text(notes_repo):
+    q = Query(notes_repo)
+    bundle = q.get_context_bundle("Burner", include_callers=False)
+    assert "Top-level note." in bundle["notes"]
+    assert "Keeps the flame steady." in bundle["notes"]
+    assert "notes_truncated" not in bundle
+    method = q.get_context_bundle("Burner.dim", include_callers=False)
+    assert method["notes"] == "- `dim` lowers the output; see `Burner.dim`."
+    big = "## Burner\n\n" + "a long line of notes text\n" * 400
+    (notes_repo / "README.md").write_text(big)
+    bundle = Query(notes_repo).get_context_bundle("Burner", include_callers=False)
+    assert len(bundle["notes"].encode()) <= 4096
+    assert bundle["notes_truncated"] is True

@@ -93,7 +93,10 @@ def build_tools() -> list[Tool]:
                  "changed since indexing, it is re-indexed first and the "
                  "result has refreshed: true; a deleted file gives "
                  "gone: true. include_decorators: false starts at the "
-                 "definition, after decorators, attributes and doc comments."),
+                 "definition, after decorators, attributes and doc comments. "
+                 "A class-like symbol lists in notes the ids of Markdown "
+                 "sections titled with its name; a method lists the lines "
+                 "of those sections that mention it in backticks."),
              inputSchema={
                  "type": "object",
                  "properties": {
@@ -144,7 +147,8 @@ def build_tools() -> list[Tool]:
         Tool(name="get_context_bundle",
              description=(
                  "Target symbol source + up to N references outside it + "
-                 "imports the target uses. symbol and file work as in "
+                 "imports the target uses, plus the text of its notes "
+                 "(at most 4 KiB). symbol and file work as in "
                  "get_symbol_source."),
              inputSchema={
                  "type": "object",

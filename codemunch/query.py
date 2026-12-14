@@ -7,11 +7,14 @@ import sqlite3
 from pathlib import Path
 
 from codemunch.db import SCHEMA_VERSION, connect, stored_version
+from codemunch.engine import METHOD_PARENTS
 from codemunch.ident import make_id, split_id
 from codemunch.indexer import Indexer, require_repo
 
 HARD_LIMIT = 500
 MAX_AMBIGUOUS = 20
+NOTES_MAX = 4096  # bytes of note text in a context bundle
+MAX_NOTES = 20
 
 _SYM_COLS = (
     "s.id, s.name, s.path, s.ordinal, s.qualified, s.kind, f.path, "
@@ -169,6 +172,8 @@ class Query:
         Order: exact id, exact qualified name, then a dot- or
         space-bounded suffix of the path or qualified name. The first
         step with any match wins; the caller handles several matches.
+        Outside an exact id, code symbols beat Markdown sections, since
+        notes give sections the names of the classes they describe.
         """
         text = text.strip()
         file = _norm_file(file)
@@ -198,7 +203,10 @@ class Query:
             f"SELECT {_SYM_COLS} FROM symbols s JOIN files f ON s.file_id = f.id "
             f"WHERE s.qualified = :t{where_file}{order}", params,
         ).fetchall()
-        if not rows:
+        # Only sections (or nothing) matched exactly: a code symbol with
+        # the same name further down still wins.
+        if all(r[5] == "section" for r in rows):
+            exact = rows
             rows = conn.execute(
                 f"SELECT {_SYM_COLS} FROM symbols s JOIN files f ON s.file_id = f.id "
                 "WHERE (s.path = :t OR s.name = :t "
@@ -208,6 +216,8 @@ class Query:
                 "      AND substr(s.qualified, -:n - 1, 1) IN ('.', ' ')))"
                 f"{where_file}{order}", params,
             ).fetchall()
+            code = [r for r in rows if r[5] != "section"]
+            rows = code or exact or rows
         return [_sym_row(r) for r in rows]
 
     def _lookup(self, text: str, file: str | None):
@@ -251,6 +261,9 @@ class Query:
                 data = None
             if data is not None and hashlib.sha256(data).hexdigest() == found["sha256"]:
                 result = self._source(found, data, include_decorators)
+                notes = self._notes(found)
+                if notes:
+                    result["notes"] = notes
                 if refreshed:
                     result["refreshed"] = True
                 return result
@@ -264,6 +277,64 @@ class Query:
                         "too_big": True}
             refreshed = True
         return {**base, "stale": True}
+
+    def _notes(self, found: dict) -> list | None:
+        """Markdown notes for a class-like symbol or a method.
+
+        A class gets the ids of sections whose heading equals its name.
+        A method gets the lines of its parent's sections that mention
+        it in backticks, as {id, line, text}.
+        """
+        method = None
+        name = found["name"]
+        conn = self._conn()
+        try:
+            if found["kind"] == "method":
+                row = conn.execute(
+                    "SELECT p.name FROM symbols s JOIN symbols p "
+                    "ON s.parent_id = p.id WHERE s.id = ?", (found["rowid"],)
+                ).fetchone()
+                if row is None:
+                    return None
+                method, name = name, row[0]
+            elif found["kind"] not in METHOD_PARENTS:
+                return None
+            ids = [make_id(r[0], r[1], r[2]) for r in conn.execute(
+                "SELECT f.path, s.path, s.ordinal FROM symbols s "
+                "JOIN files f ON s.file_id = f.id "
+                "WHERE s.name = ? AND s.kind = 'section' "
+                "ORDER BY f.path, s.start_line LIMIT ?", (name, MAX_NOTES))]
+        finally:
+            conn.close()
+        if method is None:
+            return ids
+        mention = re.compile(
+            r"`[^`\n]*(?<!\w)" + re.escape(method) + r"(?!\w)[^`\n]*`")
+        lines = []
+        for sid in ids:
+            sec = self.get_symbol_source(sid) or {}
+            for n, line in enumerate(sec.get("source", "").splitlines(),
+                                     start=sec.get("start_line", 0)):
+                if mention.search(line):
+                    lines.append({"id": sid, "line": n, "text": line.strip()})
+        return lines
+
+    def _note_text(self, notes: list) -> tuple[str, bool]:
+        """Text of a symbol's notes, cut to NOTES_MAX bytes."""
+        parts = []
+        size = 0
+        for note in notes:
+            if isinstance(note, dict):
+                text = note["text"]
+            else:
+                text = (self.get_symbol_source(note) or {}).get("source", "")
+            parts.append(text)
+            size += len(text.encode()) + 1
+            if size > NOTES_MAX:
+                break
+        raw = "\n".join(parts).encode()
+        cut = len(raw) > NOTES_MAX
+        return raw[:NOTES_MAX].decode("utf-8", errors="ignore"), cut
 
     @staticmethod
     def _source(d: dict, data: bytes, include_decorators: bool) -> dict:
@@ -399,8 +470,13 @@ class Query:
                 if needle and _word(needle).search(source):
                     imports_needed.append(imp)
 
-        return {"target": target, "callers": callers,
-                "imports_needed": imports_needed}
+        out = {"target": target, "callers": callers,
+               "imports_needed": imports_needed}
+        if target.get("notes"):
+            out["notes"], cut = self._note_text(target["notes"])
+            if cut:
+                out["notes_truncated"] = True
+        return out
 
     def find_references(self, name: str, limit: int = 200,
                         language: str | None = None,

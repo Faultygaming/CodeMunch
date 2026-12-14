@@ -136,7 +136,18 @@ with the same path in that file: Rust `#[cfg]` twins, Java overloads,
 (Python `pkg.mod.func`, Java `com.example.Type.method`), a path or a bare
 name; `::` reads as `.`. When more than one symbol matches, the result is
 `{"ambiguous": true, "count": N, "matches": [...]}` with up to 20 ids to
-retry. Pass `file` to narrow the search.
+retry. Pass `file` to narrow the search. Outside an exact id, a code
+symbol wins over a Markdown section with the same name.
+
+### Notes
+
+Maintainer notes in Markdown attach to code by heading. For a class,
+struct, enum, interface, trait, impl, object or record, `get_symbol_source`
+adds `notes`: the ids of sections whose heading text (markup stripped)
+equals the symbol's name. For a method, `notes` holds the lines of its
+parent's sections that mention the method in backticks, as
+`{"id", "line", "text"}`. `get_context_bundle` adds the note text, cut at
+4 KiB (`notes_truncated: true` when cut).
 
 If a file changed since indexing, the query re-indexes it and says
 `"refreshed": true`; a deleted file gives `"gone": true`. Results are compact
