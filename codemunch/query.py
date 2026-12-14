@@ -9,6 +9,7 @@ from codemunch.db import SCHEMA_VERSION, connect, index_path, stored_version
 from codemunch.engine import METHOD_PARENTS
 from codemunch.ident import make_id, split_id
 from codemunch.indexer import Indexer, require_repo
+from codemunch.redact import mode_for, redact
 
 HARD_LIMIT = 500
 MAX_AMBIGUOUS = 20
@@ -21,14 +22,14 @@ _CODE_SPAN = re.compile(r"`([^`\n]+)`")
 _SYM_COLS = (
     "s.id, s.name, s.path, s.ordinal, s.qualified, s.kind, f.path, "
     "s.start_line, s.end_line, s.start_byte, s.end_byte, s.def_byte, "
-    "s.signature, s.docstring, f.sha256"
+    "s.signature, s.docstring, f.sha256, f.language"
 )
 
 
 def _sym_row(r) -> dict:
     keys = ("rowid", "name", "path", "ordinal", "qualified", "kind", "file",
             "start_line", "end_line", "start_byte", "end_byte", "def_byte",
-            "signature", "docstring", "sha256")
+            "signature", "docstring", "sha256", "language")
     d = dict(zip(keys, r))
     d["id"] = make_id(d["file"], d["path"], d["ordinal"])
     return d
@@ -387,11 +388,12 @@ class Query:
     def _source(d: dict, data: bytes, include_decorators: bool) -> dict:
         start = d["start_byte"] if include_decorators else d["def_byte"]
         start_line = d["start_line"] + data.count(b"\n", d["start_byte"], start)
+        source = data[start:d["end_byte"]].decode("utf-8", errors="replace")
         return {
             "id": d["id"], "name": d["name"], "kind": d["kind"],
             "file": d["file"], "start_line": start_line,
             "end_line": d["end_line"],
-            "source": data[start:d["end_byte"]].decode("utf-8", errors="replace"),
+            "source": redact(source, mode_for(d["language"], d["file"])),
             "signature": d["signature"],
             "docstring": d["docstring"],
         }
@@ -547,9 +549,10 @@ class Query:
                 "OR i.module LIKE ? ESCAPE '\\')" + extra + " ORDER BY f.path",
                 [name, name, name, f"%.{_like_escape(name)}"] + extra_params,
             )]
-            rest = [r[0] for r in conn.execute(
-                "SELECT f.path FROM files f WHERE 1=1" + extra
-                + " ORDER BY f.path", extra_params)]
+            languages = dict(conn.execute(
+                "SELECT f.path, f.language FROM files f WHERE 1=1" + extra
+                + " ORDER BY f.path", extra_params).fetchall())
+            rest = list(languages)
         finally:
             conn.close()
 
@@ -564,8 +567,15 @@ class Query:
             if data is None:
                 continue
             text = data.decode("utf-8", errors="replace")
-            hits = [(n, line) for n, line in
-                    enumerate(text.splitlines(), start=1) if pattern.search(line)]
+            if not pattern.search(text):
+                continue
+            # Redact the whole file before cutting snippets: a cut can
+            # split a secret from its key, and key blocks span lines.
+            # Redaction keeps every newline, so line numbers still hold.
+            # Matching the redacted text means a search can't confirm a
+            # masked value.
+            lines = redact(text, mode_for(languages.get(rel), rel)).splitlines()
+            hits = [n for n, line in enumerate(lines) if pattern.search(line)]
             if not hits:
                 continue
             # Spans come from the index; refresh a changed file first so
@@ -574,9 +584,10 @@ class Query:
             if state == "gone":
                 continue
             spans = [] if state == "too_big" else self._spans(rel)
-            for lineno, line in hits:
+            for n in hits:
+                lineno = n + 1
                 ref = {"file": rel, "line": lineno,
-                       "snippet": line.strip()[:200]}
+                       "snippet": lines[n].strip()[:200]}
                 inner = self._innermost(spans, lineno)
                 if inner is not None:
                     ref["in"] = inner

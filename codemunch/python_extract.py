@@ -43,7 +43,7 @@ def _signature_function(src: bytes, node) -> str:
             break
     end = body_start if body_start is not None else node.end_byte
     sig = _slice(src, node.start_byte, end).rstrip()
-    return sig[:500]
+    return sig
 
 
 def _signature_class(src: bytes, node) -> str:
@@ -53,7 +53,7 @@ def _signature_class(src: bytes, node) -> str:
             body_start = child.start_byte
             break
     end = body_start if body_start is not None else node.end_byte
-    return _slice(src, node.start_byte, end).rstrip()[:500]
+    return _slice(src, node.start_byte, end).rstrip()
 
 
 def _name_of(node) -> str:
@@ -159,7 +159,7 @@ def _extract_docstring(node) -> str | None:
         if stmt.type == "string":
             for inner in stmt.children:
                 if inner.type == "string_content":
-                    return inner.text.decode("utf-8", errors="replace")[:500]
+                    return inner.text.decode("utf-8", errors="replace")
             return None
         # Fallback: some versions may wrap in expression_statement
         if stmt.type == "expression_statement":
@@ -167,7 +167,7 @@ def _extract_docstring(node) -> str | None:
                 if inner.type == "string":
                     for content in inner.children:
                         if content.type == "string_content":
-                            return content.text.decode("utf-8", errors="replace")[:500]
+                            return content.text.decode("utf-8", errors="replace")
             return None
     return None
 

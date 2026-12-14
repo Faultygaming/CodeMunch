@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from email.header import decode_header, make_header
 
-from codemunch.engine import DOC_MAX, Language, signature
+from codemunch.engine import Language, signature
 
 _FROM = re.compile(rb"From [0-9a-f]{7,64} ")
 _PREFIX = re.compile(r"^(?:\[[^\]]*\]\s*)+")
@@ -115,7 +115,7 @@ def extract(source: bytes, rel_path: str) -> dict:
                     if line.rstrip(b"\r") == b"---":
                         break
                     msg.append(_text(line).rstrip())
-                doc = "\n".join(msg).strip()[:DOC_MAX] or None
+                doc = "\n".join(msg).strip() or None
             def_byte = offsets[subject_at]
             symbols.append({
                 "name": name, "path": name, "kind": "patch", "parent": None,

@@ -1,88 +1,378 @@
-"""Defense-in-depth secret redaction for tool responses.
+"""Secret redaction for tool responses.
 
-Every text file in a repo can reach a response, so the patterns cover
-config formats (YAML, TOML, INI, .env, shell) as well as code. The
-built-in skip list in `paths.py` keeps known credential files out of
-the index; this is the second line.
+Two modes, picked by file type (`mode_for`):
+
+- `config` (.env, YAML, TOML, INI, properties, JSON, Make, shell, other
+  plain text): any value assigned to a credential key is masked, quoted
+  or not.
+- `code` (source files): only a quoted literal assigned to a credential
+  key is masked, so `tokens: Vec<Token>` and signatures stay as written.
+
+Both modes mask secret-shaped values whatever the key: private key
+blocks, provider tokens, `user:pass@` in URLs, Authorization headers.
+
+Every pattern runs in linear time: matches start only at the start of a
+run (lookbehind), and repeats are single classes or bounded. No
+replacement adds or removes a newline, so line numbers still hold after
+redaction. Already masked values are left alone, so a second pass
+changes nothing.
 """
 from __future__ import annotations
+import os
 import re
 
-# Key names that mark a credential, matched anywhere in the key, so
-# DB_PASSWORD, apiKey and npm's _authToken count.
-_KEY = (r"(?:passw(?:or)?d|passphrase|pwd|secret|token|api[_-]?key|apikey"
-        r"|access[_-]?key|private[_-]?key|preshared[_-]?key)")
+CODE = "code"
+CONFIG = "config"
 
-# Unquoted values that are code or config plumbing, not secrets: a
-# value that starts with interpolation or a placeholder (`$X`, `${x}`,
-# `{{ x }}`, `%(x)s`, `<x>`), a call or subscript (`get_token()`,
-# `env["X"]`), a number, a CamelCase type name, or a digit-free name
-# with `.`, `_` or `/` in it (`next_token`, `settings.SECRET_KEY`,
-# `/a/path`). A digit-free plain word is still redacted.
-_NOT_SECRET = re.compile(
-    r"^[$%<{@]|^[A-Za-z_][\w.]*[\[(]|^[\d.]+$|^[A-Z][a-z]+(?:[A-Z][a-z]+)+$"
-    r"|^(?=[^\d]*[._/])[A-Za-z_./\-]+$")
+_CONFIG_LANGS = frozenset({"yaml", "toml", "make", "shell", "text"})
+
+# Unsupported languages land in `text`; their files are code, not config.
+_CODE_EXTS = frozenset({
+    ".go", ".rb", ".php", ".cs", ".swift", ".scala", ".dart", ".m", ".mm",
+    ".pl", ".pm", ".r", ".ex", ".exs", ".erl", ".hrl", ".hs", ".clj",
+    ".cljs", ".fs", ".fsx", ".vb", ".zig", ".nim", ".jl", ".groovy",
+    ".gradle", ".html", ".htm", ".css", ".scss", ".sass", ".less", ".vue",
+    ".svelte", ".sql", ".el", ".ml", ".mli", ".d", ".v", ".sv", ".vhd",
+    ".hlsl", ".wgsl", ".metal", ".cu", ".asm", ".s",
+})
 
 
-def _unquoted(m: re.Match) -> str:
-    value = m.group(3)
-    if _NOT_SECRET.search(value):
+def mode_for(language: str | None, path: str = "") -> str:
+    """Redaction mode for a file from its index language and name."""
+    if language not in _CONFIG_LANGS:
+        return CODE if language else CONFIG
+    if language == "text":
+        if os.path.splitext(path)[1].lower() in _CODE_EXTS:
+            return CODE
+    return CONFIG
+
+
+# Credential words, matched as whole key segments: DB_PASSWORD,
+# db.password, db-token, apiKey, _authToken.
+_WORDS = frozenset({
+    "password", "passwd", "passphrase", "pwd", "secret", "token",
+    "credential", "apikey", "privatekey", "secretkey", "accesskey",
+    "authtoken", "accesstoken", "refreshtoken", "clientsecret",
+})
+# Too common in code to count alone there (`render_pass`, JSX `key=`,
+# `auth="basic"`, `private: true`): config mode only, except a `key`
+# with a qualifier such as `api_key` or `signingKey`.
+_CONFIG_WORDS = frozenset({"pass", "key", "auth", "private"})
+_KEY_QUALIFIERS = frozenset({
+    "api", "access", "secret", "private", "signing", "sign", "encryption",
+    "encrypt", "decryption", "master", "client", "app", "auth", "license",
+    "licence", "session", "ssh", "deploy", "account", "service", "shared",
+    "preshared", "hmac", "jwt", "consumer", "subscription", "storage",
+    "crypto", "cipher", "aes", "webhook", "admin", "root", "recovery",
+})
+# A trailing segment that keeps the key a credential: SECRET_KEY_BASE.
+_TAIL = frozenset({"base", "b64", "base64", "hex"})
+# Directives whose value follows a space: redis.conf `requirepass x`.
+_SPACE_KEYS = frozenset({"requirepass", "masterauth"})
+
+_SPLIT = re.compile(r"[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+
+
+def _is_key(name: str, config: bool) -> bool:
+    segs = [s.lower() for s in _SPLIT.split(name) if s]
+    if len(segs) > 1 and segs[-1] in _TAIL:
+        segs.pop()
+    if segs[-3:] == ["access", "key", "id"]:
+        return True
+    if not segs:
+        return False
+    last = segs[-1]
+    if last in _WORDS:
+        return True
+    if last in _CONFIG_WORDS:
+        return config or (
+            last == "key" and len(segs) > 1 and segs[-2] in _KEY_QUALIFIERS)
+    return False
+
+
+_NOT_VALUES = frozenset({
+    "", "true", "false", "yes", "no", "on", "off", "null", "none", "nil",
+    "~", "undefined", "required", "optional",
+})
+# Interpolation and placeholders: $X, ${x}, {{ x }}, %(x)s, <x>, `cmd`,
+# ***, xxx, an already masked value.
+_PLACEHOLDER = re.compile(r"[$`{]|%\(|%s$|<.*>$|\*+$|[xX]+$|\.\.\.$")
+_PATH = re.compile(r"(?:/|\./|\.\./|~/)[\w./-]*$")
+_ENV_NAME = re.compile(r"[A-Z][A-Z_]*$")
+_PLAIN_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,30}://[^@\s]*$")
+_SMALL_NUMBER = re.compile(r"\d{1,3}$")
+# Kubernetes label keys: `key: app.kubernetes.io/name`.
+_LABEL_KEY = re.compile(r"[a-z0-9][a-z0-9.-]*\.[a-z]{2,}/[A-Za-z0-9._-]+$")
+_LOWER_WORDS = re.compile(r"[a-z]+(?:[ _-][a-z]+)*$")
+
+
+def _exempt(value: str, key: str, config: bool) -> bool:
+    v = value.strip()
+    low = v.lower()
+    if (low in _NOT_VALUES or low in _WORDS or low in _CONFIG_WORDS
+            or low == key.lower()):
+        return True
+    if (_PLACEHOLDER.match(v) or _PATH.match(v) or _ENV_NAME.match(v)
+            or _PLAIN_URL.match(v) or _SMALL_NUMBER.match(v)
+            or _LABEL_KEY.match(v)):
+        return True
+    if not config:
+        if len(v) < 4:
+            return True
+        # Lexers: `token = "identifier"`.
+        last = [s for s in _SPLIT.split(key) if s][-1].lower()
+        if last == "token" and _LOWER_WORDS.match(v):
+            return True
+    return False
+
+
+_MASK = "<REDACTED:credential>"
+
+# --- value shapes, both modes ---------------------------------------
+
+_BEGIN = re.compile(r"-----BEGIN ([A-Z0-9 ]{0,40})-----")
+
+
+def _key_blocks(text: str) -> str:
+    """Mask private key blocks, keeping their newlines. A block with no
+    END line is masked to the end of the text: a slice can cut it."""
+    if "-----BEGIN " not in text:
+        return text
+    out = []
+    pos = 0
+    while True:
+        m = _BEGIN.search(text, pos)
+        if m is None:
+            break
+        if "PRIVATE KEY" not in m.group(1):
+            out.append(text[pos:m.end()])
+            pos = m.end()
+            continue
+        end = text.find("-----END ", m.end())
+        stop = len(text)
+        if end != -1:
+            close = text.find("-----", end + 9)
+            if close != -1:
+                stop = close + 5
+        block = text[m.start():stop]
+        out.append(text[pos:m.start()])
+        out.append("<REDACTED:private_key>" + "\n" * block.count("\n"))
+        pos = stop
+    out.append(text[pos:])
+    return "".join(out)
+
+
+_TOKEN = re.compile(
+    r"(?<![A-Za-z0-9_-])(?:"
+    r"gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}"
+    r"|npm_[A-Za-z0-9]{30,}|hf_[A-Za-z0-9]{30,}"
+    r"|xox[abeoprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{20,}"
+    r"|AIza[0-9A-Za-z_-]{35}|[sr]k_(?:live|test)_[A-Za-z0-9]{10,}"
+    r"|sk-[A-Za-z0-9_-]{20,}|pypi-[A-Za-z0-9_-]{50,}"
+    r"|(?:AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Z])"
+    r"|eyJ[A-Za-z0-9_-]{4,}\.eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}"
+    r")")
+
+
+def _token(m: re.Match) -> str:
+    t = m.group(0)
+    if t.startswith(("AKIA", "ASIA")):
+        return "<REDACTED:aws_key>"
+    if t.startswith("eyJ"):
+        return "<REDACTED:jwt>"
+    return "<REDACTED:token>"
+
+
+# scheme://user:pass@ and scheme://:pass@ (Redis). The password runs to
+# the last `@` before the host, so `p@ss` is masked whole.
+_URL_USERINFO = re.compile(
+    r"(?<![A-Za-z0-9+.-])([A-Za-z][A-Za-z0-9+.-]{0,30}://[^/\s:@]{0,256}:)"
+    r"([^\s/]{1,256})@")
+
+
+def _url(m: re.Match) -> str:
+    pw = m.group(2)
+    if pw.startswith("<REDACTED") or _PLACEHOLDER.match(pw):
         return m.group(0)
-    return f"{m.group(1)}{m.group(2)}<REDACTED:credential>"
+    return f"{m.group(1)}<REDACTED:password>@"
 
 
-# Order matters: more specific patterns first.
-_PATTERNS = [
-    # AWS access key ID (very specific, low false positive rate)
-    (re.compile(r"AKIA[0-9A-Z]{16}"), "<REDACTED:aws_key>"),
-    # JWT (header.payload.sig in eyJ...eyJ... form)
-    (re.compile(
-        r"eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"
-    ), "<REDACTED:jwt>"),
-    # PEM private key block (multi-line)
-    (re.compile(
-        r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----"
-        r"[\s\S]*?-----END (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----"
-    ), "<REDACTED:private_key>"),
-    # Tokens with a fixed vendor prefix: GitHub, npm, Slack, GitLab,
-    # Google API keys, and `sk-` style API keys.
-    (re.compile(
-        r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}"
-        r"|npm_[A-Za-z0-9]{30,}|xox[abeoprs]-[A-Za-z0-9-]{10,}"
-        r"|glpat-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}"
-        r"|sk-(?:[a-z]+-)?[A-Za-z0-9_-]{20,})"
-    ), "<REDACTED:token>"),
-    # user:password@ in a URL (git credentials, database URLs)
-    (re.compile(
-        r"\b([a-zA-Z][a-zA-Z0-9+.-]{0,30}://[^/\s:@]{1,256}):([^@\s/]{1,256})@"
-    ), r"\1:<REDACTED:password>@"),
-    # Authorization: Bearer|Basic|Token <value>
-    (re.compile(
-        r"(?i)(authorization[\"']?\s*[:=]\s*[\"']?(?:bearer|basic|token)\s+)"
-        r"(?!<REDACTED:)[A-Za-z0-9._~+/=-]{8,}"
-    ), r"\1<REDACTED:auth>"),
-    # AWS secret heuristic: 40-char base64 in aws_secret-ish context
-    (re.compile(
-        r"(?i)(aws[_-]?secret[_-]?(?:access[_-]?)?key)\s*[:=]\s*['\"]"
-        r"([A-Za-z0-9/+=]{40})['\"]"
-    ), r"\1 = \"<REDACTED:aws_secret>\""),
-    # Quoted credential: password = "...", "apiKey": "...", token: '...'
-    # Negative lookahead prevents double-redacting already-replaced values.
-    (re.compile(
-        r"(?i)(" + _KEY + r"[\"']?\s*[:=]\s*)"
-        r"(['\"])(?!<REDACTED:)[^'\"\n]{8,}\2"
-    ), r"\1\2<REDACTED:credential>\2"),
-    # Unquoted credential in YAML, TOML, INI, .env and shell:
-    # `password: x`, `export API_TOKEN=x`, `PrivateKey = x`.
-    (re.compile(
-        r"(?i)(\b[\w.-]{0,40}" + _KEY + r"[\w.-]{0,40})(\s*[:=]\s*)"
-        r"(?![\"'<])([^\s\"'`,;#]{8,})"
-    ), _unquoted),
-]
+_AUTH_HEADER = re.compile(
+    r"(?i)(authorization[\"']?[ \t]*[:=][ \t]*[\"']?(?:bearer|basic|token)[ \t]+)"
+    r"([A-Za-z0-9._~+/=-]{6,})")
+_BEARER = re.compile(r"(?i)(?<![\w-])(bearer[ \t]+)([A-Za-z0-9._~+/-]{20,}=*)")
+_AWS_SECRET = re.compile(
+    r"(?i)(aws[_-]?secret[_-]?(?:access[_-]?)?key[\"']?[ \t]*[:=][ \t]*[\"']?)"
+    r"([A-Za-z0-9/+=]{40})(?![A-Za-z0-9/+=])")
+
+# -u user:pass (curl and friends). Numeric uid:gid is not a password.
+_USER_FLAG = re.compile(
+    r"(?<![\w-])((?:-u|--user)(?:=|[ \t]+)[\"']?[^\s:\"'@/]{1,256}:)"
+    r"([^\s\"'@]{1,256})")
 
 
-def redact(text: str) -> str:
-    """Apply all redaction patterns in order; return cleaned text."""
-    for pattern, replacement in _PATTERNS:
-        text = pattern.sub(replacement, text)
+def _user_flag(m: re.Match) -> str:
+    pw = m.group(2)
+    if pw.isdigit() or pw.startswith("<REDACTED") or _PLACEHOLDER.match(pw):
+        return m.group(0)
+    return m.group(1) + _MASK
+
+
+# --- key-based rules ------------------------------------------------
+
+# A quoted literal assigned to a key: `password = "x"`, `"token": "x"`,
+# `env["API_TOKEN"] = "x"`, `password := "x"`, `val key: String = "x"`.
+# The type part is bounded and has no comma, so a later parameter's
+# default is not taken for this one's value.
+_QUOTED = re.compile(
+    r"(?<![\w.-])([A-Za-z_][\w.-]{0,99})"
+    r"([\"'`]?\]?[ \t]{0,8}(?::[ \t]{0,8}[\w<>\[\]?&*.' ]{1,40}?)?"
+    r"[ \t]{0,8}(?:[:?+]?=|=>|:)[ \t]{0,8}(?:[rRbBuUfF]{1,2}|@)?)"
+    r"(?:\"((?:[^\"\\\n]|\\.)*)(\"|\Z)|'((?:[^'\\\n]|\\.)*)('|\Z)"
+    r"|`([^`\n]*)(`|\Z))")
+
+
+def _quoted(config: bool):
+    def sub(m: re.Match) -> str:
+        key = m.group(1)
+        for vi in (3, 5, 7):
+            if m.group(vi + 1) is not None:
+                value, close = m.group(vi), m.group(vi + 1)
+                break
+        if not _is_key(key, config) or _exempt(value, key, config):
+            return m.group(0)
+        q = m.group(0)[m.end(2) - m.start(0)]
+        return f"{key}{m.group(2)}{q}{_MASK}{close}"
+    return sub
+
+
+# --token value, --password=value
+_FLAG = re.compile(
+    r"(?<![\w-])(--([A-Za-z][\w-]{0,63})(?:=|[ \t]+)[\"']?)([^\s\"'`;|&)]+)")
+
+
+def _flag(config: bool):
+    def sub(m: re.Match) -> str:
+        if (_is_key(m.group(2), config)
+                and not m.group(3).startswith("-")
+                and not _exempt(m.group(3), m.group(2), config)):
+            return m.group(1) + _MASK
+        return m.group(0)
+    return sub
+
+
+# Config lines: `KEY=v`, `key: v`, `export KEY=v`, `- KEY=v`,
+# `ENV KEY=v`, `KEY := v` (Make), `"key": 123`, `requirepass v`.
+_LINE = re.compile(
+    r"([ \t]*(?:-[ \t]+)?"
+    r"(?:(?:export|readonly|declare|typeset|local|ENV|ARG|override)[ \t]+"
+    r"(?:-[A-Za-z]+[ \t]+)*)?)"
+    r"([\"']?)([A-Za-z_][\w.-]{0,99})\2"
+    r"([ \t]*(?:\?=|\+=|::?=|!=|=|:)[ \t]*|[ \t]+)"
+    r"(.*)")
+
+
+def _line_value(value: str) -> tuple[str, str]:
+    """Split an unquoted config value from a trailing comment or comma."""
+    cut = value.find(" #")
+    if cut == -1:
+        cut = value.find("\t#")
+    tail = ""
+    if cut != -1:
+        value, tail = value[:cut], value[cut:]
+    stripped = value.rstrip()
+    tail = value[len(stripped):] + tail
+    if stripped.endswith(","):
+        stripped, tail = stripped[:-1], "," + tail
+    return stripped, tail
+
+
+def _config_line(body: str) -> tuple[str, int | None]:
+    """Masked line, and the key's indent when a YAML block scalar opens."""
+    m = _LINE.match(body)
+    if m is None:
+        return body, None
+    key, sep, value = m.group(3), m.group(4), m.group(5)
+    if sep.strip() == "" and key.lower() not in _SPACE_KEYS:
+        return body, None
+    if not _is_key(key, True) and key.lower() not in _SPACE_KEYS:
+        return body, None
+    head = body[:m.start(5)]
+    if value[:1] in ("|", ">") and (value[1:].strip() == ""
+                                     or value[1:].strip() in ("-", "+")):
+        return body, len(m.group(1))
+    if value[:1] in ("\"", "'"):
+        close = value.find(value[0], 1)
+        inner = value[1:] if close == -1 else value[1:close]
+        if inner.startswith("<REDACTED") or _exempt(inner, key, True):
+            return body, None
+        rest = "" if close == -1 else value[close:]
+        return f"{head}{value[0]}{_MASK}{rest}", None
+    plain, tail = _line_value(value)
+    if _exempt(plain, key, True) or plain.startswith(("\"", "'", "[", "!", "*", "&")):
+        return body, None
+    return f"{head}{_MASK}{tail}", None
+
+
+def _config_lines(text: str) -> str:
+    out = []
+    block = None  # indent of a credential key whose block scalar follows
+    for line in text.splitlines(keepends=True):
+        body = line.rstrip("\r\n")
+        end = line[len(body):]
+        if block is not None:
+            indent = len(body) - len(body.lstrip(" \t"))
+            if not body.strip():
+                out.append(line)
+                continue
+            if indent > block:
+                out.append(body[:indent] + _MASK + end)
+                continue
+            block = None
+        body, block = _config_line(body)
+        out.append(body + end)
+    return "".join(out)
+
+
+# `{user: a, password: b}` and `key = v` inside a TOML inline table.
+_FLOW = re.compile(
+    r"(?<=[{,])([ \t]*)([A-Za-z_][\w.-]{0,99})([ \t]*[:=][ \t]*)"
+    r"([^\s,}\]\"'][^,}\]\n]*)")
+
+
+def _flow(m: re.Match) -> str:
+    plain = m.group(4).rstrip()
+    if not _is_key(m.group(2), True) or _exempt(plain, m.group(2), True):
+        return m.group(0)
+    return m.group(1) + m.group(2) + m.group(3) + _MASK + m.group(4)[len(plain):]
+
+
+# <password>x</password> (Maven settings.xml and the like)
+_XML = re.compile(r"<([A-Za-z_][\w.:-]{0,63})>([^<\n]*)</([A-Za-z_][\w.:-]{0,63})>")
+
+
+def _xml(m: re.Match) -> str:
+    name = m.group(1)
+    if (name != m.group(3) or not _is_key(name.rsplit(":", 1)[-1], True)
+            or _exempt(m.group(2), name, True)):
+        return m.group(0)
+    return f"<{name}>{_MASK}</{name}>"
+
+
+def redact(text: str, mode: str = CODE) -> str:
+    """Mask secrets in text. mode is CODE or CONFIG; see the module doc."""
+    config = mode == CONFIG
+    text = _key_blocks(text)
+    text = _TOKEN.sub(_token, text)
+    text = _URL_USERINFO.sub(_url, text)
+    text = _AUTH_HEADER.sub(r"\1<REDACTED:auth>", text)
+    text = _BEARER.sub(r"\1<REDACTED:auth>", text)
+    text = _AWS_SECRET.sub(r"\1<REDACTED:aws_secret>", text)
+    text = _USER_FLAG.sub(_user_flag, text)
+    text = _QUOTED.sub(_quoted(config), text)
+    text = _FLAG.sub(_flag(config), text)
+    if config:
+        text = _config_lines(text)
+        text = _FLOW.sub(_flow, text)
+        text = _XML.sub(_xml, text)
     return text

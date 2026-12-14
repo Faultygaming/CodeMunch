@@ -12,7 +12,7 @@ from codemunch import server
 from codemunch.indexer import Indexer
 from codemunch.paths import FileFilter, PathGuard
 from codemunch.query import Query
-from codemunch.redact import redact
+from codemunch.redact import CODE, CONFIG, redact
 
 FAKE = "hunter2" + "hunter2"  # synthetic password
 GH = "gh" + "p_" + "A1b2C3d4" * 5
@@ -84,7 +84,7 @@ def test_credential_files_never_reach_references(tmp_path):
     ("API_KEY=(abc)def123456\n", "(abc)def123456"),
 ])
 def test_credentials_are_redacted(src, secret):
-    assert secret not in redact(src)
+    assert secret not in redact(src, CONFIG)
 
 
 @pytest.mark.parametrize("src", [
@@ -106,7 +106,7 @@ def test_credentials_are_redacted(src, secret):
     "token = tokens[index + 1]\n",
 ])
 def test_code_and_references_are_not_redacted(src):
-    assert redact(src) == src
+    assert redact(src, CODE) == src
 
 
 def test_server_responses_redact_config_values(tmp_path, monkeypatch):

@@ -1,0 +1,366 @@
+"""Redaction corpora: leaks that must be masked, ordinary text that must
+come back unchanged, and inputs that must not make a pattern slow.
+
+Token-shaped values are assembled at runtime so the repo holds no
+scanner hits.
+"""
+import json
+import time
+
+import pytest
+
+from codemunch import server
+from codemunch.paths import PathGuard
+from codemunch.redact import CODE, CONFIG, mode_for, redact
+
+PW = "hunter2" + "hunter2"
+SHORT = "hunt" + "er2"
+STRIPE = "sk_" + "live_" + "51Habcdefghijklmnopqrstuv"
+HF = "hf" + "_" + "AbCdEfGhIjKlMnOpQrStUvWxYz012345"
+GH = "gh" + "p_" + "A1b2C3d4" * 5
+GLPAT = "glp" + "at-" + "abcdefghij0123456789"
+SLACK = "xo" + "xp-" + "1234567890-abcdefghij"
+GOOGLE = "AI" + "za" + "SyA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q"
+AWS = "AK" + "IA" + "ABCDEFGHIJKLMNOP"
+JWT = "ey" + "JhbGciOiJIUzI1NiJ9.ey" + "JzdWIiOiIxIn0.c2lnbmF0dXJl"
+PEM_BODY = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC"
+HEX = "0123456789abcdef" * 2
+
+# (mode, text, secret). Cases from the second review: each came back
+# verbatim before this change.
+LEAKS = [
+    (CONFIG, f"export SERVICE_PASS={PW}\n", PW),
+    (CONFIG, f"DB_PASS={PW}\n", PW),
+    (CONFIG, f"SMTP_PASS={PW}\nREDIS_PASS={PW}\n", PW),
+    (CONFIG, f"pass: {PW}\n", PW),
+    (CONFIG, f"PASSWORD := {PW}\n", PW),
+    (CONFIG, f"PASSWORD ?= {PW}\n", PW),
+    (CONFIG, f"PASSWORD += {PW}\n", PW),
+    (CODE, f'password := "{PW}"\n', PW),
+    (CODE, f'os.environ["API_TOKEN"] = "{PW}"\n', PW),
+    (CODE, f'config["password"] = "{PW}"\n', PW),
+    (CODE, f"config['password'] = '{PW}'\n", PW),
+    (CONFIG, f"  REDIS_URL: redis://:{PW}@cache:6379/0\n", PW),
+    (CODE, f"redis://:{PW}@cache:6379/0", PW),
+    (CODE, f"postgres://app:p@ss{PW}@db.example.org/app", PW),
+    (CODE, "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\n" + PEM_BODY
+     + "\n-----END PGP PRIVATE KEY BLOCK-----\n", PEM_BODY),
+    (CODE, "-----BEGIN OPENSSH PRIVATE KEY-----\n" + PEM_BODY + "\n", PEM_BODY),
+    (CONFIG, f'{{"password": "{SHORT}"}}', SHORT),
+    (CONFIG, f'{{"http-basic": {{"repo.example.org": '
+     f'{{"username": "u", "password": "{SHORT}"}}}}}}', SHORT),
+    (CODE, f'password = "{SHORT}"\n', SHORT),
+    (CONFIG, f"requirepass {PW}\n", PW),
+    (CONFIG, f"masterauth {PW}\n", PW),
+    (CODE, f"stripe = {STRIPE}\n", STRIPE),
+    (CODE, f"HF={HF}\n", HF),
+    (CODE, f"remote = {GH}\n", GH),
+    (CODE, f"GITLAB={GLPAT}\n", GLPAT),
+    (CODE, f"SLACK={SLACK}\n", SLACK),
+    (CODE, f"maps = {GOOGLE}\n", GOOGLE),
+    (CODE, f"id = {AWS}\n", AWS),
+    (CODE, f"cookie = {JWT}\n", JWT),
+    (CONFIG, f"ENCRYPTION_KEY={HEX}\n", HEX),
+    (CONFIG, f"SIGNING_KEY={HEX}\n", HEX),
+    (CODE, f'SIGNING_KEY = "{HEX}"\n', HEX),
+    (CONFIG, f"SECRET_KEY_BASE={HEX}\n", HEX),
+    (CODE, f"curl -u admin:{PW} https://api.example.org\n", PW),
+    (CODE, f"mysql --password {PW} app\n", PW),
+    (CODE, f"mysql --password={PW} app\n", PW),
+    (CODE, f'curl -H "Authorization: Bearer {PW}" https://api.example.org', PW),
+    (CODE, f"Authorization: Basic {PW}", PW),
+    (CODE, f"headers: Bearer {HEX}", HEX),
+    (CONFIG, f"db.password={PW}\n", PW),
+    (CONFIG, f"app.db-token = {PW}\n", PW),
+    (CONFIG, f"DB_PASSWORD=CorrectHorse\n", "CorrectHorse"),
+    (CONFIG, f"auth: {PW}\n", PW),
+    (CONFIG, f"key: {PW}\n", PW),
+    (CONFIG, f"ENV API_TOKEN={PW}\n", PW),
+    (CONFIG, f"- DB_PASSWORD={PW}\n", PW),
+    (CONFIG, f"db: {{user: app, password: {PW}}}\n", PW),
+    (CONFIG, f"<password>{PW}</password>\n", PW),
+    (CONFIG, f"token: |\n  {PW}\n  {PW}\nnext: 1\n", PW),
+    (CONFIG, f"aws_access_key_id = {HEX}\n", HEX),
+    (CODE, f'val password: String = "{PW}"\n', PW),
+    (CODE, f'const API_TOKEN: &str = "{PW}";\n', PW),
+    (CODE, f'$password = "{PW}"\n', PW),
+    (CODE, f'connect(password="{PW}")\n', PW),
+    (CODE, f'"{"a" * 180}","password":"Zq8{PW}"', PW),
+]
+
+
+@pytest.mark.parametrize("mode, text, secret", LEAKS)
+def test_leaks_are_masked(mode, text, secret):
+    out = redact(text, mode)
+    assert secret not in out
+    assert "<REDACTED:" in out
+
+
+# Ordinary code in every language CodeMunch reads: signatures, typed
+# fields, token-handling parsers. Code mode must return it unchanged.
+CODE_CORPUS = {
+    "rust": """\
+pub struct Lexer<'a> {
+    tokens: Vec<Token>,
+    secret: Arc<Secret>,
+    password_hash: String,
+    src: &'a str,
+}
+
+impl<'a> Lexer<'a> {
+    pub fn new(tokens: Vec<Token>, secret: Arc<Secret>) -> Self {
+        let token = self.next_token();
+        let key = format!("{}:{}", self.kind, token.text);
+        match token.kind {
+            TokenKind::Ident => "identifier",
+            _ => "other",
+        }
+    }
+    fn auth(&self, token: &Token, password: &str) -> Result<Session, Error> {
+        if token.kind == "keyword" { return Err(Error::new("bad token")); }
+        let render_pass = "shadow_map";
+        Ok(Session::default())
+    }
+}
+""",
+    "kotlin": """\
+class Auth(private val tokenizer: Tokenizer, val secretName: String) {
+    private val tokens: MutableList<Token> = mutableListOf()
+    fun login(user: String, password: CharArray): Boolean {
+        val token = tokenizer.next()
+        val key = "user:" + user
+        return token.type == "word"
+    }
+}
+""",
+    "typescript": """\
+export function connect(token: string, passwordHash: string): Session {
+  const tokens: Token[] = tokenize(source);
+  let token = undefined;
+  const key = "settings";
+  return <Row key="item" password={password} type="password" />;
+}
+interface Credentials { token?: string; secret: Secret; auth: "none" | "basic" }
+const tokenUrl = new URL(base);
+""",
+    "java": """\
+public final class TokenStream {
+    private final List<Token> tokens;
+    private final String secretName;
+    private static final String TOKEN_HEADER = "X-Request-Id";
+    public TokenStream(List<Token> tokens, char[] password) {
+        this.tokens = tokens;
+        if (token.equals("if")) { return; }
+    }
+}
+""",
+    "python": """\
+def login(password: str, token: Token | None = None) -> bool:
+    tokens = tokenize(source)
+    token = tokens[index + 1]
+    token = self.next_token()
+    self.tokenizer = tokenizer
+    password_field: str = "password"
+    secret = settings.SECRET_KEY
+    password = os.environ["DB_PASSWORD"]
+    token_type = "string"
+    if token == "def":
+        return False
+    return check(password=password, token=token)
+""",
+    "cpp": """\
+struct Session {
+    std::vector<Token> tokens;
+    std::string secret_name;
+    const char* pass = "gbuffer";
+    Token next_token(const std::string& password, int key);
+};
+""",
+    "lua": """\
+local function auth(token, password)
+  local tokens = {}
+  local key = "cache:" .. token.text
+  return tokens[1]
+end
+""",
+    "gdscript": """\
+var tokens: Array[Token] = []
+var secret: Secret
+func login(password: String, token: Token) -> bool:
+    return token.kind == "word"
+""",
+    "powershell": """\
+function Get-Session([string]$Token, [securestring]$Password) {
+    $tokens = Split-Tokens $Source
+    $key = "cache"
+}
+""",
+    "markdown": """\
+# Login
+
+`login(password: str) -> bool` checks the password against the hash.
+The `tokens: Vec<Token>` field holds the lexer output.
+Pass `--token TOKEN` or set `API_TOKEN` in your environment.
+Use `--password <password>` on the command line.
+""",
+}
+
+
+@pytest.mark.parametrize("lang", sorted(CODE_CORPUS))
+def test_code_corpus_is_unchanged(lang):
+    text = CODE_CORPUS[lang]
+    assert redact(text, CODE) == text
+
+
+# Config files whose keys contain credential words but whose values are
+# not secrets: references, placeholders, booleans, names, URLs.
+CONFIG_CORPUS = """\
+max_tokens: 4096
+token_ttl: 3600
+secretName: tls-cert
+tokenUrl: https://auth.example.org/token
+private: true
+key: app.kubernetes.io/name
+password_file: /run/secrets/db
+password_reset_url: /account/reset
+token: ${{ secrets.DEPLOY_TOKEN }}
+API_KEY: ${API_KEY}
+password: "{{ vault_db_password }}"
+password=%(db_password)s
+api_key = <your-api-key>
+DB_PASSWORD=$(cat /run/secrets/db)
+secret: ~
+token: null
+auth: false
+password:
+secretKeyRef: {name: db, key: password}
+export TOKEN_FILE=/etc/app/token
+local token="$1"
+for token in "$@"; do
+if [ "$PASSWORD" != "" ]; then
+url = https://git.example.org/team/app.git
+<passwordPolicy>strict</passwordPolicy>
+"""
+
+
+def test_config_corpus_is_unchanged():
+    assert redact(CONFIG_CORPUS, CONFIG) == CONFIG_CORPUS
+
+
+ALL_TEXT = ([(m, t) for m, t, _ in LEAKS]
+            + [(CODE, t) for t in CODE_CORPUS.values()]
+            + [(CONFIG, CONFIG_CORPUS)])
+
+
+@pytest.mark.parametrize("mode, text", ALL_TEXT)
+def test_newlines_kept_and_second_pass_is_a_no_op(mode, text):
+    once = redact(text, mode)
+    assert once.count("\n") == text.count("\n")
+    assert redact(once, mode) == once
+    assert redact(once, CODE) == once
+
+
+@pytest.mark.parametrize("language, path, mode", [
+    ("rust", "src/lib.rs", CODE), ("markdown", "README.md", CODE),
+    ("patch", "0001-x.patch", CODE), ("yaml", "ci.yml", CONFIG),
+    ("toml", "Cargo.toml", CONFIG), ("make", "Makefile", CONFIG),
+    ("shell", "run.sh", CONFIG), ("text", "app.json", CONFIG),
+    ("text", "db.properties", CONFIG), ("text", "redis.conf", CONFIG),
+    ("text", "main.go", CODE), ("text", "App.PHP", CODE),
+])
+def test_mode_for(language, path, mode):
+    assert mode_for(language, path) == mode
+
+
+MIB = 1 << 20
+
+
+def _fill(unit: str) -> str:
+    return (unit * (MIB // len(unit) + 1))[:MIB]
+
+
+ADVERSARIAL = {
+    "begin lines": _fill("-----BEGIN RSA PRIVATE KEY-----\n"),
+    "begin run": _fill("-----BEGIN PRIVATE KEY-----"),
+    "jwt prefix": _fill("eyJ"),
+    "url scheme": _fill("a."),
+    "url long user": "a://" + _fill("x"),
+    "url separators": _fill("a://:"),
+    "url at signs": "a://" + _fill(":@"),
+    "assignments": _fill("password="),
+    "assignment lines": _fill("password=\n"),
+    "unclosed quote": '"password":"' + _fill("a"),
+    "quotes": _fill('"password":"'),
+    "escapes": 'token = "' + _fill("\\\\"),
+    "bearer": _fill("Bearer "),
+    "authorization": _fill("Authorization: Bearer "),
+    "spaces in value": "password: a" + " " * MIB + "b",
+    "flags": _fill("--token "),
+    "user flags": _fill("-u a:"),
+    "token prefixes": _fill("sk-"),
+    "xml": _fill("<password>x"),
+    "flow": "{" + _fill("password: b,"),
+    "type annotation": "token" + _fill(": a"),
+    "block scalar": "token: |\n" + _fill("  x\n"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(ADVERSARIAL))
+def test_adversarial_input_is_fast(name):
+    text = ADVERSARIAL[name]
+    for mode in (CODE, CONFIG):
+        t0 = time.perf_counter()
+        redact(text, mode)
+        assert time.perf_counter() - t0 < 1.0, (name, mode)
+
+
+def test_tools_mask_leaks_and_keep_code(tmp_path, monkeypatch):
+    """The review's leaks through every tool that returns file text."""
+    (tmp_path / ".git").mkdir()
+    files = {
+        "deploy/app.yml": f"db:\n  password: {PW}\n  pass: {PW}\n",
+        "Makefile": f"PASSWORD := {PW}\nbuild:\n\techo $(PASSWORD)\n",
+        "settings.py": f'import os\nos.environ["API_TOKEN"] = "{PW}"\n'
+                       "def load(token: str) -> None:\n    pass\n",
+        "app.json": '{"pad":"' + "a" * 180 + f'","password":"Zq8{PW}"}}\n',
+        "keys/notes.md": "# Keys\n\n-----BEGIN PGP PRIVATE KEY BLOCK-----\n\n"
+                         f"{PEM_BODY}\n-----END PGP PRIVATE KEY BLOCK-----\n",
+        "src/lexer.rs": CODE_CORPUS["rust"],
+        "src/Auth.kt": CODE_CORPUS["kotlin"],
+        "src/connect.ts": CODE_CORPUS["typescript"],
+    }
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text)
+    monkeypatch.setattr(server, "_GUARD", PathGuard([tmp_path]))
+
+    def call(tool, **args):
+        out = server.render(server._dispatch(
+            tool, {"repo_path": str(tmp_path), **args}))
+        json.loads(out)
+        return out
+
+    outputs = [
+        call("find_references", name="password"),
+        call("find_references", name="PASSWORD"),
+        call("find_references", name="API_TOKEN"),
+        call("find_references", name=PEM_BODY),
+        call("search_symbols", query="password"),
+        call("get_symbol_source", symbol="deploy/app.yml::db"),
+        call("get_symbol_source", symbol="keys/notes.md::Keys"),
+        call("get_context_bundle", symbol="load"),
+        call("get_file_outline", file="Makefile"),
+    ]
+    for out in outputs:
+        assert PW not in out and PEM_BODY not in out, out
+    # A search can't confirm a masked value.
+    assert call("find_references", name=PW) == "[]"
+    assert call("find_references", name=PEM_BODY) == "[]"
+    rust = json.loads(call("get_symbol_source", symbol="src/lexer.rs::Lexer"))
+    assert "tokens: Vec<Token>," in rust["source"]
+    assert "secret: Arc<Secret>," in rust["source"]
+    fn = json.loads(call("search_symbols", query="new", language="rust"))
+    assert any("tokens: Vec<Token>, secret: Arc<Secret>" in r["signature"]
+               for r in fn)
+    kt = json.loads(call("get_symbol_source", symbol="src/Auth.kt::Auth"))
+    assert kt["source"] == CODE_CORPUS["kotlin"].rstrip("\n")

@@ -138,7 +138,7 @@ def signature(source: bytes, start: int, body_start: int | None,
     else:
         raw = source[start:end].split(b"\n", 1)[0]
     sig = " ".join(raw.decode("utf-8", errors="replace").split())
-    return sig[:SIGNATURE_MAX] or None
+    return sig or None
 
 
 class LineIndex:
@@ -185,7 +185,7 @@ def _clean_doc(nodes, prefixes: tuple) -> str | None:
                 break
         lines.append(text.removeprefix(" ").rstrip())
     doc = "\n".join(lines).strip()
-    return doc[:DOC_MAX] or None
+    return doc or None
 
 
 class _Walker:

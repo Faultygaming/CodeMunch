@@ -27,7 +27,7 @@ def extract(source: bytes, rel_path: str) -> dict:
         parent_q = sym.get("parent_qualified")
         sig = sym.get("signature")
         if sig:
-            sig = " ".join(sig.split())[:300]
+            sig = " ".join(sig.split())
         else:
             sig = signature(source, sym["def_byte"], None, sym["end_byte"])
         symbols.append({

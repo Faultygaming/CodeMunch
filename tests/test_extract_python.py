@@ -148,5 +148,6 @@ def test_extracts_docstring_class():
 def test_docstring_truncated_to_500():
     long_doc = "x" * 1000
     src = f'def f():\n    """{long_doc}"""\n    pass\n'.encode()
-    result = extract_python(src, module_qualname="m")
+    from codemunch.langs import detect, extract_file
+    result = extract_file(detect("m.py"), src, "m.py")
     assert len(result["symbols"][0]["docstring"]) == 500

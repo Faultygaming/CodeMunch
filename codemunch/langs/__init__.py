@@ -37,6 +37,7 @@ import re
 from functools import lru_cache
 
 from codemunch import engine
+from codemunch.redact import mode_for, redact
 from codemunch.engine import Language
 from codemunch.ident import finalize
 
@@ -129,11 +130,16 @@ def extract_file(lang: Language, source: bytes, rel_path: str) -> dict:
     else:
         raw = engine.extract(lang.grammar, lang.spec, source, rel_path)
     symbols = raw.get("symbols", [])
+    # Signatures and docstrings are stored, so they are redacted here,
+    # before the cut: a cut can split a secret from its key.
+    mode = mode_for(lang.name, rel_path)
     for sym in symbols:
         sym.setdefault("def_byte", sym["start_byte"])
-        sym.setdefault("signature", None)
-        sym.setdefault("docstring", None)
         sym.setdefault("parent", None)
+        for field, limit in (("signature", engine.SIGNATURE_MAX),
+                             ("docstring", engine.DOC_MAX)):
+            text = sym.get(field)
+            sym[field] = redact(text, mode)[:limit] or None if text else None
     finalize(symbols, raw.get("prefix"))
     out = {"symbols": symbols, "imports": raw.get("imports", [])}
     if raw.get("too_deep"):
