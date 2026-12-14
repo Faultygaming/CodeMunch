@@ -6,7 +6,7 @@ import re
 import sqlite3
 from pathlib import Path
 
-from codemunch.db import SCHEMA_VERSION, connect, stored_version
+from codemunch.db import SCHEMA_VERSION, connect, index_path, stored_version
 from codemunch.engine import METHOD_PARENTS
 from codemunch.ident import make_id, split_id
 from codemunch.indexer import Indexer, require_repo
@@ -82,18 +82,27 @@ class Query:
         self._ready = False
 
     def _conn(self) -> sqlite3.Connection:
-        return connect(self.db_path)
+        return connect(index_path(self.root))
+
+    def _version(self) -> str | None:
+        """Stored schema version; None without an index, "corrupt" if
+        index.db is not SQLite."""
+        if not index_path(self.root).exists():
+            return None
+        conn = None
+        try:
+            conn = self._conn()
+            return stored_version(conn)
+        except sqlite3.DatabaseError:
+            return "corrupt"
+        finally:
+            if conn is not None:
+                conn.close()
 
     def _ensure_index(self) -> None:
         if self._ready:
             return
-        current = False
-        if self.db_path.exists():
-            conn = self._conn()
-            try:
-                current = stored_version(conn) == str(SCHEMA_VERSION)
-            finally:
-                conn.close()
+        current = self._version() == str(SCHEMA_VERSION)
         if not current:
             require_repo(self.root, self.allow_non_repo)
             Indexer(self.root).reindex()
@@ -103,13 +112,15 @@ class Query:
         """Counts from the index as it is; never builds or rebuilds it."""
         empty = {"file_count": 0, "symbol_count": 0, "indexed_at": 0,
                  "db_path": str(self.db_path)}
-        if not self.db_path.exists():
+        version = self._version()
+        if version is None:
             return empty
+        if version == "corrupt":
+            return {**empty, "corrupt": True}
+        if version != str(SCHEMA_VERSION):
+            return {**empty, "schema_outdated": True}
         conn = self._conn()
         try:
-            version = stored_version(conn)
-            if version != str(SCHEMA_VERSION):
-                return {**empty, "schema_outdated": True}
             (fc,) = conn.execute("SELECT count(*) FROM files").fetchone()
             (sc,) = conn.execute("SELECT count(*) FROM symbols").fetchone()
             (at,) = conn.execute("SELECT max(indexed_at) FROM files").fetchone()

@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from typing import Iterator
 
-from codemunch.db import open_index
+from codemunch.db import index_path, open_index
 from codemunch.langs import detect, extract_file
 from codemunch.paths import FileFilter
 
@@ -50,7 +50,7 @@ class Indexer:
         A file whose size and mtime match the index is not read. A file
         over MAX_FILE_BYTES is listed in skipped_files and not read.
         """
-        conn = open_index(self.db_path)
+        conn = open_index(index_path(self.root))
         stats = {"indexed": 0, "skipped": 0, "deleted": 0, "binary": 0,
                  "too_big": 0}
         try:
@@ -131,7 +131,7 @@ class Indexer:
         Returns "indexed", "gone" (deleted, binary or not a regular
         file) or "too_big".
         """
-        conn = open_index(self.db_path)
+        conn = open_index(index_path(self.root))
         try:
             conn.execute("DELETE FROM files WHERE path=?", (rel,))
             full = self.root / rel

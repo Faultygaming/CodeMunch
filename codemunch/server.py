@@ -13,6 +13,7 @@ from mcp.server import Server
 from mcp.server.stdio import stdio_server
 from mcp.types import Tool, TextContent
 
+from codemunch.db import UnsafeIndexError
 from codemunch.indexer import Indexer, NotARepoError, require_repo
 from codemunch.paths import PathGuard, PathTraversalError
 from codemunch.query import Query
@@ -208,6 +209,8 @@ def _make_server() -> Server:
             result = {"error": "path_traversal", "detail": str(e)}
         except NotARepoError as e:
             result = {"error": "not_a_repo", "detail": str(e)}
+        except UnsafeIndexError as e:
+            result = {"error": "unsafe_index", "detail": str(e)}
         except Exception as e:  # last-resort safety net
             result = {"error": "tool_error", "detail": str(e)}
         return [TextContent(type="text", text=render(result))]
