@@ -212,8 +212,12 @@ _TOKEN = re.compile(
 _WEBHOOK = re.compile(
     r"(?<![\w.-])((?:hooks\.slack\.com/services|discord(?:app)?\.com/api/webhooks)/)"
     r"([A-Za-z0-9_/-]{8,})")
-# `;Password=x` in a connection string; `sshpass -p x`.
-_CONN_PASSWORD = re.compile(r"(?i)(;[ \t]*(?:password|pwd)[ \t]*=[ \t]*)([^;\"'\s<][^;\"'\n]*)")
+# `Password=x;` in a connection string, after `;` or an opening quote; Azure `AccountKey=`; `?password=x` in a URL; `sshpass -p x`.
+_CONN_PASSWORD = re.compile(
+    r"(?i)((?:;|(?<=[=:(,\[\s][\"']))[ \t]*(?:password|pwd|accountkey|sharedaccesskey)"
+    r"[ \t]*=[ \t]*)([^;\"'\s<][^;\"'\n]*)")
+_QUERY_PASSWORD = re.compile(
+    r"(?i)(?<=[?&])((?:password|passwd|pwd)=)([^&\s\"'#;<]+)")
 _SSHPASS = re.compile(r"(?<![\w-])(sshpass[ \t]+-p[ \t]*)([^\s\"'$<][^\s\"']*)")
 
 
@@ -270,22 +274,41 @@ def _user_flag(m: re.Match) -> str:
 _QUOTED = re.compile(
     r"(?<![\w.-])([A-Za-z_][\w.-]{0,99})"
     r"([\"'`]?\]?[ \t]{0,8}(?::[ \t]{0,8}[\w<>\[\]?&*.' ]{1,40}?)?"
-    r"[ \t]{0,8}(?:[:?+]?=|=>|:)[ \t]{0,8}(?:[rRbBuUfF]{1,2}|@)?)"
-    r"(?:\"((?:[^\"\\\n]|\\.)*)(\"|\Z)|'((?:[^'\\\n]|\\.)*)('|\Z)"
+    r"[ \t]{0,8}(?:[:?+]?=|=>|:)[ \t]{0,8}(?:[rRbBuUfF]{1,2}#{0,3}|@)?)"
+    r"(?:\"\"\"((?:[^\"\\\n]|\\.|\"(?!\"\"))*)(\"\"\"|\Z)"
+    r"|'''((?:[^'\\\n]|\\.|'(?!''))*)('''|\Z)"
+    r"|\"((?:[^\"\\\n]|\\.)*)(\"|\Z)|'((?:[^'\\\n]|\\.)*)('|\Z)"
     r"|`([^`\n]*)(`|\Z))")
 
 
 def _quoted(config: bool):
     def sub(m: re.Match) -> str:
         key = m.group(1)
-        for vi in (3, 5, 7):
+        for vi in (3, 5, 7, 9, 11):
             if m.group(vi + 1) is not None:
                 value, close = m.group(vi), m.group(vi + 1)
                 break
         if not _is_key(key, config) or _exempt(value, key, config):
             return m.group(0)
-        q = m.group(0)[m.end(2) - m.start(0)]
+        q = m.string[m.end(2):m.start(vi)]
         return f"{key}{m.group(2)}{q}{_MASK}{close}"
+    return sub
+
+
+# C `#define WIFI_PASSWORD "x"`, PHP `define('DB_PASSWORD', 'x')`.
+_DEFINE = re.compile(
+    r"((?:#[ \t]*define[ \t]+|\bdefine\([ \t]*[\"'])([A-Za-z_]\w{0,99})"
+    r"(?:[ \t]+(?:L|u8|u|U)?|[\"'][ \t]*,[ \t]*))"
+    r"(?:\"((?:[^\"\\\n]|\\.)*)\"|'((?:[^'\\\n]|\\.)*)')")
+
+
+def _define(config: bool):
+    def sub(m: re.Match) -> str:
+        value = m.group(3) if m.group(3) is not None else m.group(4)
+        if not _is_key(m.group(2), config) or _exempt(value, m.group(2), config):
+            return m.group(0)
+        q = m.string[m.end(1)]
+        return f"{m.group(1)}{q}{_MASK}{q}"
     return sub
 
 
@@ -473,7 +496,9 @@ _SHAPES = [
       "k_test_", "sk-", "pypi-", "akia", "asia", "eyj"), _TOKEN, _token),
     (("://",), _URL_USERINFO, _url),
     (("/services/", "/webhooks/"), _WEBHOOK, r"\1<REDACTED:token>"),
-    ((";password", "; password", ";pwd", "; pwd"), _CONN_PASSWORD,
+    (("password", "pwd", "accountkey"), _CONN_PASSWORD,
+     r"\1<REDACTED:credential>"),
+    (("password=", "passwd=", "pwd="), _QUERY_PASSWORD,
      r"\1<REDACTED:credential>"),
     (("sshpass",), _SSHPASS, r"\1<REDACTED:credential>"),
     (("authorization",), _AUTH_HEADER, r"\1<REDACTED:auth>"),
@@ -498,6 +523,8 @@ def redact(text: str, mode: str = CODE) -> str:
     for line in text.splitlines(keepends=True):
         if _HINT.search(line):
             line = _QUOTED.sub(quoted, line)
+            if "define" in line:
+                line = _DEFINE.sub(_define(config), line)
             line = _FLAG.sub(flag, line)
             if config:
                 line = _INLINE.sub(_inline, line)

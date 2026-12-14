@@ -110,6 +110,15 @@ LEAKS = [
     (CONFIG, f"db:\n  password:\n    {PW}\n", PW),
     (CONFIG, f'password = """\n{PW}\n"""\n', PW),
     (CONFIG, f'password = """{PW}"""\n', PW),
+    # Third review: source literal forms.
+    (CODE, f"PASSWORD = '''{PW}'''\n", PW),
+    (CODE, f'PASSWORD = """{PW}"""\n', PW),
+    (CODE, f'let secret = r#"{PW}"#;\n', PW),
+    (CODE, f'#define WIFI_PASSWORD "{PW}"\n', PW),
+    (CODE, f"define('DB_PASSWORD', '{PW}');\n", PW),
+    (CODE, f'conn = "Password={PW};Server=db"\n', PW),
+    (CODE, f's = "AccountName=a;AccountKey={PW};"\n', PW),
+    (CODE, f'url = "jdbc:mysql://db/app?user=app&password={PW}"\n', PW),
 ]
 
 
@@ -229,6 +238,10 @@ Use `--password <password>` on the command line.
 """,
     "labels": """\
 const val EXTRA_SECRET = "extra.secret"
+#define PASSWORD_MAX 64
+#define TOKEN_HEADER "x-auth-token"
+password = ""
+return <Row key="item" password={password} type="password" />;
 const label = { password: "Enter your password", token: "Access token" };
 headers["x-api-key"] = apiKey;
 """,
@@ -353,6 +366,11 @@ ADVERSARIAL = {
     "yaml properties": "password: " + _fill("&a "),
     "multi-line string": 'password = """\n' + _fill("x\n"),
     "next-line scalar": "password:\n" + _fill("  x\n"),
+    "triple quotes": _fill("password = '''"),
+    "defines": _fill('#define PASSWORD "'),
+    "php defines": _fill("define('PASSWORD', "),
+    "query passwords": _fill("?password="),
+    "quoted connection strings": _fill('="Password='),
 }
 
 
