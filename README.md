@@ -2,8 +2,9 @@
 
 [![tests](https://github.com/Faultygaming/CodeMunch/actions/workflows/test.yml/badge.svg)](https://github.com/Faultygaming/CodeMunch/actions/workflows/test.yml)
 
-Token-efficient MCP server for Python source code retrieval. Returns code at
+Token-efficient MCP server for source code retrieval. Returns code at
 **symbol granularity** (function, class, method, constant) instead of full files.
+Indexes Python, Rust, Java and shell; every other text file is searchable.
 
 Tested on Linux, macOS, and Windows (Python 3.10, 3.12, and 3.14).
 
@@ -16,11 +17,11 @@ deliberately omitted.
 
 **Zero outbound network access** by design and by test (see
 `tests/test_socket_tripwire.py`). Three hard dependencies. Audit-friendly
-package, ~1,000 lines of Python.
+package, about 2,300 lines of Python.
 
 ## Status
 
-- 65 passing tests, 1 skipped (Windows symlinks unavailable)
+- 136 tests; symlink and FIFO tests skip where the OS lacks them
 - Benchmark suite under `bench/` runs against a target repo and reports
   bytes-saved vs full-file baseline (see [Benchmark](#benchmark))
 - Source grep + runtime socket tripwire both confirm zero egress
@@ -45,9 +46,17 @@ Requires Python 3.10+.
 
 ## Configure (Claude Code)
 
-Manual edit only. This server does not auto-patch your config files.
+Manual setup only. This server does not auto-patch your config files.
 
-Add to your `~/.claude/settings.json` (or the equivalent MCP-client config):
+```bash
+claude mcp add --scope user codemunch -- \
+  /absolute/path/to/CodeMunch/.venv/bin/python -m codemunch.server \
+  --allow-root /absolute/path/to/your/repo \
+  --allow-root /absolute/path/to/another/repo
+```
+
+Claude Code doesn't read MCP servers from `~/.claude/settings.json`. Other
+MCP clients take the same command in their `mcpServers` config:
 
 ```json
 {
@@ -56,15 +65,14 @@ Add to your `~/.claude/settings.json` (or the equivalent MCP-client config):
       "command": "/absolute/path/to/CodeMunch/.venv/bin/python",
       "args": [
         "-m", "codemunch.server",
-        "--allow-root", "/absolute/path/to/your/repo",
-        "--allow-root", "/absolute/path/to/another/repo"
+        "--allow-root", "/absolute/path/to/your/repo"
       ]
     }
   }
 }
 ```
 
-On Windows, point `command` at `.venv\Scripts\python.exe` and use
+On Windows, point the command at `.venv\Scripts\python.exe` and use
 forward-slashed absolute paths in `--allow-root`.
 
 Repeat `--allow-root` for every repo you want indexed. Paths outside this
@@ -73,7 +81,62 @@ allowlist are hard-rejected — no fallback.
 ## First run
 
 In your MCP client, ask the model to call `index_folder` with one of your
-allowed paths. Subsequent retrieval calls will use the index.
+allowed paths. A query on a repo without an index builds it first.
+
+`index_folder` refuses a directory without `.git` (a directory, or the file
+a git worktree has) unless you pass `allow_non_repo: true`, so a stray call
+can't index a home folder.
+
+## What gets indexed
+
+The walker skips `.git`, `.hg`, `.svn`, `.codemunch`, `node_modules`,
+`__pycache__`, `.venv`, `venv`, `.gradle` and `.cxx` everywhere. Everything
+else follows git's rules: `.gitignore` files at every level and the repo's
+`info/exclude`. An optional `.codemunchignore` at the repo root uses the same
+syntax and overrides them. The built-in secret list (`.env`, keys,
+credentials) can't be un-ignored.
+
+Binary files (a NUL byte in the first 8 KiB) are skipped. Files over 500 KiB
+are not read; `index_status` lists them.
+
+| Language | Files | Symbols |
+|---|---|---|
+| Python | `.py`; `python` or `pypy` shebang | functions, methods, classes, module constants, imports |
+| Rust | `.rs` | functions, methods, structs, unions, enums, traits, impls, modules, consts, statics, type aliases, `macro_rules!`, `use` imports |
+| Java | `.java` | classes, interfaces, enums, records and annotation types at any depth, methods, constructors, `static final` constants, imports |
+| Shell | `.sh`, `.bash`, `.zsh`; `sh`, `bash`, `zsh`, `dash` or `ksh` shebang | functions, UPPER_CASE assignments outside functions, `source` and `.` imports |
+| Other text | any other non-binary file | none; `find_references` searches them |
+
+A shebang counts only for files whose extension no language claims, such as
+extensionless scripts. `#!/usr/bin/env -S python3 -I` is read as Python.
+
+To add a language, drop a module into `codemunch/langs/`; its docstring
+describes the contract.
+
+## Symbol ids
+
+Every symbol result has an `id`:
+
+```
+<file>::<path>[#<n>]
+```
+
+`path` is the chain of names inside the file, joined with `.`:
+`Inventory.Shelf.stack`, `grid.Cell.index`. `#<n>` marks the n-th symbol
+with the same path in that file: Rust `#[cfg]` twins, Java overloads,
+`struct Point` followed by `impl Point` (`Point` and `Point#2`). A Rust
+`impl Display for Point` is named `Display for Point`, so its method is
+`Display for Point.fmt`.
+
+`get_symbol_source` and `get_context_bundle` take an id, a qualified name
+(Python `pkg.mod.func`, Java `com.example.Type.method`), a path or a bare
+name; `::` reads as `.`. When more than one symbol matches, the result is
+`{"ambiguous": true, "count": N, "matches": [...]}` with up to 20 ids to
+retry. Pass `file` to narrow the search.
+
+If a file changed since indexing, the query re-indexes it and says
+`"refreshed": true`; a deleted file gives `"gone": true`. Results are compact
+JSON without null fields.
 
 ## Tools
 
@@ -81,11 +144,11 @@ allowed paths. Subsequent retrieval calls will use the index.
 |---|---|
 | `index_folder` | (Re)index a repo (incremental by default) |
 | `index_status` | Inspect file/symbol counts and last-index time |
-| `search_symbols` | Find symbols by case-insensitive substring; filter by kind |
-| `get_symbol_source` | Exact source bytes for a qualified symbol; sha256 stale check |
+| `search_symbols` | Find symbols by case-insensitive substring; filter by kind, language, path prefix |
+| `get_symbol_source` | Exact source bytes for one symbol; re-indexes a changed file |
 | `get_file_outline` | Symbols + imports for one file (no bodies) |
 | `get_repo_outline` | Nested tree + aggregate counts |
-| `find_references` | Approximate refs (imports table + content scan) |
+| `find_references` | Whole-word matches in every indexed text file; filter by language, path prefix |
 | `get_context_bundle` | Target source + callers + needed imports |
 
 ## Benchmark

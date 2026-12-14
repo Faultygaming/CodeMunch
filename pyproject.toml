@@ -1,7 +1,7 @@
 [project]
 name = "codemunch"
 version = "0.1.0"
-description = "Token-efficient MCP server for Python source code retrieval. Clean-room, zero-egress."
+description = "Token-efficient MCP server for source code retrieval. Clean-room, zero-egress."
 requires-python = ">=3.10"
 authors = [{ name = "Faultygaming" }]
 dependencies = [
