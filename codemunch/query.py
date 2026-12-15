@@ -172,14 +172,47 @@ def _form_hint(name: str, flags: int = 0) -> list[re.Pattern]:
             re.compile(r"<" + n, flags)]
 
 
-def _command_pattern(name: str, flags: int = 0) -> re.Pattern:
+def _command_pattern(name: str, flags: int = 0,
+                     powershell: bool = False) -> re.Pattern:
     """Shell call form: the name in command position, or the command
-    a `trap`, `xargs`, `nohup`, `sudo` or `command` runs. Multiline, so
+    a `trap`, `xargs`, `nohup`, `sudo` or `command` runs. PowerShell also
+    takes `$x = Name`, `@(Name)`, `{ Name }` and `a, Name`. Multiline, so
     one search can test a whole file."""
+    starts = r"[;&|(`={,]|@\(" if powershell else r"[;&|(`]"
     return re.compile(
-        r"(?:^|[;&|(`]|\$\(|(?<![\w-])(?:then|do|if|elif|else|while|until|"
+        r"(?:^|" + starts + r"|\$\(|(?<![\w-])(?:then|do|if|elif|else|while|until|"
         r"time|exec|xargs|nohup|sudo|command|!)\s|(?<![\w-])trap\s+['\"]?)"
         r"\s*" + re.escape(name) + r"(?=\s|$|[;&|)`'\"])", flags | re.M)
+
+
+class _CallPatterns:
+    """Patterns for one target name; flags=re.I for PowerShell."""
+
+    def __init__(self, name: str, owners: list[str], flags: int = 0):
+        self.word = _word(name, flags)
+        self.owners = [_word(w, flags) for w in owners]
+        self.defs = {False: _def_pattern(name, False, flags),
+                     True: _def_pattern(name, True, flags)}
+        self.forms = {False: _form_pattern(name, False, flags),
+                      True: _form_pattern(name, True, flags)}
+        self.hint = _form_hint(name, flags)
+        self.command = _command_pattern(name, flags)
+        self.ps_command = _command_pattern(name, flags, powershell=True)
+        self.ps_form = re.compile(self.ps_command.pattern + "|"
+                                  + self.forms[False].pattern, flags | re.M)
+
+
+# PowerShell comment-based help: `<# .EXAMPLE Get-Thing #>`.
+_PS_HELP = re.compile(r"<#.*?#>", re.S)
+
+
+def _block_lines(pattern: re.Pattern, text: str) -> list[tuple[int, int]]:
+    """First and last line of each match of pattern in text."""
+    out = []
+    for m in pattern.finditer(text):
+        first = text.count("\n", 0, m.start()) + 1
+        out.append((first, first + m.group().count("\n")))
+    return out
 
 
 # Extensions an import names a file by: `#include "util.h"`,
@@ -898,18 +931,12 @@ class Query:
                 return 1
             return 2
 
-        word = _word(name)
-        owner_words = [_word(w) for w in owners]
-        defs = self._definitions(name)
-        scope = ".".join(path[:-1])
-        def_pats = {False: _def_pattern(name, False),
-                    True: _def_pattern(name, True)}
-        forms = {False: _form_pattern(name, False),
-                 True: _form_pattern(name, True)}
-        hint = _form_hint(name)
-        command = _command_pattern(name)
-        ps_form = re.compile(command.pattern + "|" + forms[False].pattern,
-                             re.M)
+        # PowerShell names are case-insensitive; other files match exactly.
+        nocase = language == "powershell"
+        exact = _CallPatterns(name, owners)
+        folded = _CallPatterns(name, owners, re.I) if nocase else exact
+        defs = self._definitions(name, nocase)
+        scope = ".".join(path[:-1]).lower() if nocase else ".".join(path[:-1])
         # Importing the name or the target's module, or sharing the
         # target's file, beats a same-named local (a nested def, another
         # class's method, a script's own `run`).
@@ -939,17 +966,19 @@ class Query:
             files_read += 1
             bytes_read += len(data)
             text = data.decode("utf-8", errors="replace")
+            lang = languages.get(rel)
+            pats = folded if lang == "powershell" else exact
+            word = pats.word
             if not word.search(text):
                 continue
-            lang = languages.get(rel)
             evidence = not owners or rel == target["file"] or (
                 rel in owner_importing
-                or any(p.search(text) for p in owner_words))
+                or any(p.search(text) for p in pats.owners))
             is_doc = lang in _DOC_LANGUAGES
             near = rel in first
             bare = lang in _BARE_SHELL
-            form = (command if bare else ps_form if lang == "powershell"
-                    else forms[lang == "kotlin"])
+            form = (pats.command if bare else pats.ps_form
+                    if lang == "powershell" else pats.forms[lang == "kotlin"])
 
             def rank(quoted, no_form, n, rel=rel, is_doc=is_doc,
                      evidence=evidence, near=near):
@@ -961,10 +990,11 @@ class Query:
 
             if len(found) >= limit:
                 if bare:
-                    some_form = command.search(text) is not None
+                    some_form = pats.command.search(text) is not None
                 else:
-                    some_form = any(p.search(text) for p in hint) or (
-                        lang == "powershell" and bool(command.search(text)))
+                    some_form = any(p.search(text) for p in pats.hint) or (
+                        lang == "powershell"
+                        and bool(pats.ps_command.search(text)))
                 if rank(False, not some_form, 0) > found[-1][0]:
                     continue
             hits = _hit_lines(word, text)
@@ -978,11 +1008,15 @@ class Query:
             same_scope, other_defs = set(), set()
             for start, at, start_line, spath in defs.get(rel, ()):
                 n = start_line + data.count(b"\n", start, at)
-                if rel == target["file"] and spath.rpartition(".")[0] == scope:
+                parent = spath.rpartition(".")[0]
+                if rel == target["file"] and (
+                        parent.lower() if nocase else parent) == scope:
                     same_scope.add(n)
                 else:
                     other_defs.add(n)
             comment = _COMMENT.get(lang)
+            help_lines = (_block_lines(_PS_HELP, text)
+                          if lang == "powershell" else ())
             for n in hits:
                 line = lines[n - 1].rstrip("\r")
                 if not word.search(line) or n in same_scope:
@@ -997,12 +1031,19 @@ class Query:
                 elif comment is not None and comment.match(line):
                     continue
                 head = (word.search(line) if n in other_defs else
-                        None if is_doc else def_pats[bare].search(line))
+                        None if is_doc else pats.defs[bare].search(line))
                 if head is not None and not form.search(line, head.end()):
                     continue
-                quoted = _bare_hit(name, line) if bare else False
-                if quoted is None:
-                    continue
+                if bare:
+                    quoted = _bare_hit(name, line)
+                    if quoted is None:
+                        continue
+                elif lang == "powershell":
+                    # Strings and help text rank below code.
+                    quoted = (any(a <= n <= b for a, b in help_lines)
+                              or not word.search(_SHELL_QUOTED.sub(" ", line)))
+                else:
+                    quoted = False
                 key = rank(quoted, form.search(line) is None, n)
                 if len(found) < limit or key < found[-1][0]:
                     bisect.insort(found, (key, line), key=lambda item: item[0])
@@ -1050,7 +1091,7 @@ class Query:
                 if rel != target and _FAMILIES.get(lang, lang) == family
                 and _imports_file(target, rel, lang, module, symbol)}
 
-    def _definitions(self, name: str) -> dict[str, list]:
+    def _definitions(self, name: str, nocase: bool = False) -> dict[str, list]:
         """(start_byte, def_byte, start_line, path) of symbols named
         name, by file."""
         conn = self._conn()
@@ -1060,7 +1101,8 @@ class Query:
                     "SELECT f.path, s.start_byte, s.def_byte, s.start_line, "
                     "s.path "
                     "FROM symbols s JOIN files f ON s.file_id = f.id "
-                    "WHERE s.name = ?", (name,)):
+                    "WHERE s.name = ?" + (" COLLATE NOCASE" if nocase else ""),
+                    (name,)):
                 out.setdefault(rel, []).append((start, at, line, spath))
             return out
         finally:

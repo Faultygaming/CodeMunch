@@ -406,3 +406,24 @@ def test_form_feed_keeps_line_numbers(tmp_path):
         "src/Use.java": "\f\nclass Use {\n    void a(Store s) { s.flush(); }\n}\n",
     })
     assert _top(q, "src/Store.java::Store.flush") == [("src/Use.java", 3)]
+
+
+def test_powershell_calls_rank_above_strings_and_help(tmp_path):
+    files = {"mod/Thing.ps1": "function Get-Thing {\n  param($Name)\n  $Name\n}\n",
+             "mod/Store.ps1": "class Store {\n  [void] Flush() { }\n}\n",
+             "zz/use.ps1": ("$a = get-thing -Name x\n$b = Get-Thing -Name y\n"
+                            "$c = @(Get-Thing)\n$d = \"$(Get-Thing)\"\n"
+                            "$s = [Store]::new()\n$s.flush()\n")}
+    for i in range(6):
+        files[f"a/h{i}.ps1"] = (
+            "<#\n.EXAMPLE\n  Get-Thing -Name a\n#>\n"
+            f'Write-Host "Get-Thing"\nfunction get-thing {{ {i} }}\n')
+    q = _repo(tmp_path, files)
+    assert sorted(_top(q, "mod/Thing.ps1::Get-Thing", 4)) == [
+        ("zz/use.ps1", 1), ("zz/use.ps1", 2), ("zz/use.ps1", 3),
+        ("zz/use.ps1", 4)]
+    every = _top(q, "mod/Thing.ps1::Get-Thing", 50)
+    # Help and string hits stay, below the calls; definitions don't.
+    assert ("a/h0.ps1", 3) in every and ("a/h0.ps1", 5) in every
+    assert ("a/h0.ps1", 6) not in every
+    assert _top(q, "mod/Store.ps1::Store.Flush") == [("zz/use.ps1", 6)]
