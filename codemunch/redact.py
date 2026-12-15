@@ -23,6 +23,8 @@ import re
 
 CODE = "code"
 CONFIG = "config"
+MARKDOWN = "markdown"
+PATCH = "patch"
 
 _CONFIG_LANGS = frozenset({"yaml", "toml", "make", "shell", "text"})
 
@@ -39,6 +41,8 @@ _CODE_EXTS = frozenset({
 
 def mode_for(language: str | None, path: str = "") -> str:
     """Redaction mode for a file from its index language and name."""
+    if language in (MARKDOWN, PATCH):
+        return language
     if language not in _CONFIG_LANGS:
         return CODE if language else CONFIG
     if language == "text":
@@ -508,8 +512,108 @@ _SHAPES = [
 ]
 
 
+# --- Markdown and patches ------------------------------------------
+
+_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})[ \t]*([\w+-]{0,40})")
+_CONFIG_FENCES = frozenset({
+    "env", "dotenv", "sh", "bash", "shell", "zsh", "yaml", "yml", "toml",
+    "ini", "properties", "conf", "cfg",
+})
+# Inline code holding an assignment: `DB_PASSWORD=x`.
+_SPAN = re.compile(r"`([A-Za-z_][\w.-]{0,99}=[^`\n]{1,200})`")
+
+
+def _span(m: re.Match) -> str:
+    return "`" + _config_line(m.group(1))[0] + "`"
+
+
+def _markdown(text: str) -> str:
+    """Config mode for fenced blocks tagged as shell, env or config
+    files, and for inline `KEY=value` spans."""
+    lines = text.splitlines(keepends=True)
+    out = []
+    i = 0
+    while i < len(lines):
+        m = _FENCE.match(lines[i])
+        if m is None:
+            line = lines[i]
+            if "=" in line and "`" in line:
+                line = _SPAN.sub(_span, line)
+            out.append(line)
+            i += 1
+            continue
+        fence = m.group(1)
+        j = i + 1
+        while j < len(lines):
+            close = lines[j].strip()
+            if close.startswith(fence) and close == fence[0] * len(close):
+                break
+            j += 1
+        body = "".join(lines[i + 1:j])
+        if m.group(2).lower() in _CONFIG_FENCES:
+            body = redact(body, CONFIG)
+        out.append(lines[i])
+        out.append(body)
+        out.extend(lines[j:j + 1])
+        i = j + 1
+    return "".join(out)
+
+
+_DIFF_TARGET = re.compile(r"(?:diff --git a/\S+ b/|\+\+\+ (?:b/)?)(\S{1,4096})")
+
+
+def _target_mode(path: str) -> str:
+    from codemunch.langs import detect  # langs imports this module
+    lang = detect(path)
+    return mode_for(lang.name if lang is not None else None, path)
+
+
+def _patch(text: str) -> str:
+    """Redact each hunk in the mode of the file it changes, so a
+    `+DB_PASSWORD=x` line added to `.env` gets config mode."""
+    out = []
+    hunk = []
+    mode = CODE
+    in_hunk = False
+
+    def flush():
+        if not hunk:
+            return
+        cols = [ln[:1] if ln[:1] in "+- \\" else "" for ln in hunk]
+        body = "".join(ln[len(c):] for c, ln in zip(cols, hunk))
+        red = redact(body, mode).splitlines(keepends=True)
+        if len(red) == len(hunk):
+            out.extend(c + r for c, r in zip(cols, red))
+        else:
+            out.extend(hunk)
+        hunk.clear()
+
+    for line in text.splitlines(keepends=True):
+        if line.startswith("@@"):
+            flush()
+            in_hunk = True
+            out.append(line)
+            continue
+        if in_hunk and (line[:1] in "+- \\" or line in ("\n", "\r\n")):
+            hunk.append(line)
+            continue
+        flush()
+        in_hunk = False
+        m = _DIFF_TARGET.match(line)
+        if m is not None:
+            mode = _target_mode(m.group(1))
+        out.append(line)
+    flush()
+    return "".join(out)
+
+
 def redact(text: str, mode: str = CODE) -> str:
-    """Mask secrets in text. mode is CODE or CONFIG; see the module doc."""
+    """Mask secrets in text. mode is CODE, CONFIG, MARKDOWN or PATCH;
+    see the module doc."""
+    if mode == MARKDOWN:
+        return redact(_markdown(text), CODE)
+    if mode == PATCH:
+        return redact(_patch(text), CODE)
     config = mode == CONFIG
     text = _key_blocks(text)
     low = text.lower()

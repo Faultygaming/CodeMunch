@@ -11,7 +11,7 @@ import pytest
 
 from codemunch import server
 from codemunch.paths import PathGuard
-from codemunch.redact import CODE, CONFIG, mode_for, redact
+from codemunch.redact import CODE, CONFIG, MARKDOWN, PATCH, mode_for, redact
 
 PW = "hunter2" + "hunter2"
 SHORT = "hunt" + "er2"
@@ -254,6 +254,39 @@ def test_code_corpus_is_unchanged(lang):
     assert redact(text, CODE) == text
 
 
+def test_markdown_corpus_is_unchanged_in_markdown_mode():
+    text = CODE_CORPUS["markdown"]
+    assert redact(text, MARKDOWN) == text
+
+
+FENCE = "`" * 3
+MD_PATCH = [
+    (MARKDOWN, f"# Setup\n\n{FENCE}bash\nexport API_TOKEN={PW}\n{FENCE}\n", True),
+    (MARKDOWN, f"# Conf\n\n{FENCE}yaml\ndb:\n  password: {PW}\n{FENCE}\n", True),
+    (MARKDOWN, f"Set `DB_PASSWORD={PW}` in the shell.\n", True),
+    (MARKDOWN, f"~~~env\nSECRET_KEY={PW}\n~~~\n", True),
+    # Code blocks stay in code mode: only quoted literals count.
+    (MARKDOWN, f"{FENCE}rust\nlet token = {PW};\n{FENCE}\n", False),
+    (MARKDOWN, f"{FENCE}\npassword: {PW}\n{FENCE}\n", False),
+    (PATCH, "diff --git a/.env b/.env\n--- a/.env\n+++ b/.env\n"
+            f"@@ -0,0 +1,2 @@\n+DB_PASSWORD={PW}\n+DEBUG=1\n", True),
+    (PATCH, "diff --git a/c.yml b/c.yml\n--- a/c.yml\n+++ b/c.yml\n"
+            f"@@ -1,2 +1,2 @@\n db:\n-  password: old\n+  password: {PW}\n", True),
+    (PATCH, "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n"
+            f"@@ -0,0 +1 @@\n+password = \"{PW}\"\n", True),
+    (PATCH, "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n"
+            f"@@ -0,0 +1 @@\n+token = {PW}\n", False),
+]
+
+
+@pytest.mark.parametrize("mode, text, masked", MD_PATCH)
+def test_markdown_and_patch_regions(mode, text, masked):
+    out = redact(text, mode)
+    assert (PW not in out) == masked
+    assert out.count("\n") == text.count("\n")
+    assert redact(out, mode) == out
+
+
 # Config files whose keys contain credential words but whose values are
 # not secrets: references, placeholders, booleans, names, URLs.
 CONFIG_CORPUS = """\
@@ -319,8 +352,8 @@ def test_newlines_kept_and_second_pass_is_a_no_op(mode, text):
 
 
 @pytest.mark.parametrize("language, path, mode", [
-    ("rust", "src/lib.rs", CODE), ("markdown", "README.md", CODE),
-    ("patch", "0001-x.patch", CODE), ("yaml", "ci.yml", CONFIG),
+    ("rust", "src/lib.rs", CODE), ("markdown", "README.md", MARKDOWN),
+    ("patch", "0001-x.patch", PATCH), ("yaml", "ci.yml", CONFIG),
     ("toml", "Cargo.toml", CONFIG), ("make", "Makefile", CONFIG),
     ("shell", "run.sh", CONFIG), ("text", "app.json", CONFIG),
     ("text", "db.properties", CONFIG), ("text", "redis.conf", CONFIG),
@@ -371,13 +404,19 @@ ADVERSARIAL = {
     "php defines": _fill("define('PASSWORD', "),
     "query passwords": _fill("?password="),
     "quoted connection strings": _fill('="Password='),
+    "fences": _fill("```bash\n"),
+    "open fence": "```env\n" + _fill("password=x\n"),
+    "spans": _fill("`TOKEN=a"),
+    "hunks": "diff --git a/.env b/.env\n@@ -1 +1 @@\n" + _fill("+password=x\n"),
+    "diff headers": _fill("diff --git a/x b/.env\n"),
 }
 
 
 @pytest.mark.parametrize("name", sorted(ADVERSARIAL))
 def test_adversarial_input_is_fast(name):
     text = ADVERSARIAL[name]
-    for mode in (CODE, CONFIG):
+    regions = name in ("fences", "open fence", "spans", "hunks", "diff headers")
+    for mode in (CODE, CONFIG, MARKDOWN, PATCH) if regions else (CODE, CONFIG):
         t0 = time.perf_counter()
         redact(text, mode)
         assert time.perf_counter() - t0 < 1.0, (name, mode)
