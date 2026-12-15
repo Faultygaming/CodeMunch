@@ -22,7 +22,7 @@ deliberately omitted.
 
 ## Status
 
-- 906 tests; symlink and FIFO tests skip where the OS lacks them
+- 907 tests; symlink and FIFO tests skip where the OS lacks them
 - Benchmark suite under `bench/` runs against a target repo and reports
   bytes-saved vs full-file baseline (see [Benchmark](#benchmark))
 - An AST import check and a runtime socket tripwire both confirm zero egress

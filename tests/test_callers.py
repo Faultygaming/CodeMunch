@@ -427,3 +427,18 @@ def test_powershell_calls_rank_above_strings_and_help(tmp_path):
     assert ("a/h0.ps1", 3) in every and ("a/h0.ps1", 5) in every
     assert ("a/h0.ps1", 6) not in every
     assert _top(q, "mod/Store.ps1::Store.Flush") == [("zz/use.ps1", 6)]
+
+
+def test_out_of_line_definitions_are_not_callers(tmp_path):
+    q = _repo(tmp_path, {
+        "src/widget.hpp": ("class Widget {\npublic:\n    Widget(int n);\n"
+                           "    void draw() const;\n};\n"),
+        "src/widget.cpp": ('#include "widget.hpp"\nWidget::Widget(int n) {}\n'
+                           "void Widget::draw() const {}\n"),
+        "src/main.cpp": ('#include "widget.hpp"\n'
+                         "int main() { Widget w(1); w.draw(); }\n"),
+    })
+    for target in ("src/widget.hpp::Widget.Widget", "src/widget.hpp::Widget.draw"):
+        every = _top(q, target, 50)
+        assert every[0] == ("src/main.cpp", 2)
+        assert ("src/widget.cpp", 2) not in every

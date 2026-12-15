@@ -936,7 +936,8 @@ class Query:
         exact = _CallPatterns(name, owners)
         folded = _CallPatterns(name, owners, re.I) if nocase else exact
         defs = self._definitions(name, nocase)
-        scope = ".".join(path[:-1]).lower() if nocase else ".".join(path[:-1])
+        own_path = ".".join(path).lower() if nocase else ".".join(path)
+        scope = own_path.rpartition(".")[0]
         # Importing the name or the target's module, or sharing the
         # target's file, beats a same-named local (a nested def, another
         # class's method, a script's own `run`).
@@ -1002,15 +1003,17 @@ class Query:
             # confirm a masked value; redaction keeps every newline.
             lines = redact(text, mode_for(lang, rel)).split("\n")
             # Definitions of the name in the target's own scope (twins,
-            # overloads) are dropped; one elsewhere is kept only when it
+            # overloads), and of the target's own path in its family (a
+            # C++ out-of-line `Widget::Widget`), are dropped; one elsewhere is kept only when it
             # calls the name after its own, like a delegate
             # `void flush() { store.flush(); }`.
             same_scope, other_defs = set(), set()
             for start, at, start_line, spath in defs.get(rel, ()):
                 n = start_line + data.count(b"\n", start, at)
-                parent = spath.rpartition(".")[0]
-                if rel == target["file"] and (
-                        parent.lower() if nocase else parent) == scope:
+                if nocase:
+                    spath = spath.lower()
+                if (rel == target["file"] and spath.rpartition(".")[0] == scope
+                        or spath == own_path and tier(rel) < 2):
                     same_scope.add(n)
                 else:
                     other_defs.add(n)
