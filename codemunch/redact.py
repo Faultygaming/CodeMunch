@@ -118,6 +118,8 @@ def _is_key(name: str, config: bool) -> bool:
 _NOT_VALUES = frozenset({
     "", "true", "false", "yes", "no", "on", "off", "null", "none", "nil",
     "~", "undefined", "required", "optional",
+    # GitHub Actions `permissions: id-token: write`, `password_auth: disabled`.
+    "read", "write", "disabled", "enabled", "inherit",
 })
 # Interpolation and placeholders: $X, ${x}, {{ x }}, %(x)s, <x>, `cmd`,
 # ***, xxx, an already masked value.
@@ -140,6 +142,10 @@ _KEBAB_NAME = re.compile(r"[a-z]+(?:-[a-z0-9]+)+$")
 # UI text that names the credential: "Enter your password".
 _LABEL = re.compile(r"(?i)\b(?:password|passphrase|secret|token|key|pin)s?\b")
 _ANSI = ("\\033[", "\\e[", "\\x1b[", "\\u001b[")
+# Dependency versions: `"jsonwebtoken": "^9.0.2"`, `google-auth = "2.29.0"`.
+_VERSION = re.compile(r"(?:[~^<>=!]{0,3}v?\d+(?:\.\d+)+(?:[-+][0-9A-Za-z.-]{1,30})?|\*|latest)$")
+# Tokenizer special tokens: `pad_token = "[PAD]"`.
+_SPECIAL_TOKEN = re.compile(r"\[[A-Z]{2,10}\]$")
 _SECRETISH = re.compile(r"(?=[^\s]*[A-Za-z])(?=[^\s]*\d)[^\s]{8,}$")
 
 
@@ -154,6 +160,8 @@ def _exempt(value: str, key: str, config: bool) -> bool:
             or _LABEL_KEY.match(v) or _CALL.match(v)):
         return True
     if (" " in v and _LABEL.search(v)) or any(a in v for a in _ANSI):
+        return True
+    if _VERSION.match(v) or _SPECIAL_TOKEN.match(v):
         return True
     segs = [s.lower() for s in _SPLIT.split(key) if s] or [""]
     if segs[-1] == "key" and _KEBAB.match(v):
@@ -484,9 +492,10 @@ def _config_lines(text: str) -> str:
     return "".join(out)
 
 
-# `{user: a, password: b}` and `key = v` inside a TOML inline table.
+# `{user: a, password: b}` and `key = v` inside a TOML inline table,
+# but not shell `${TOKEN:-default}`.
 _FLOW = re.compile(
-    r"(?<=[{,])([ \t]*)([A-Za-z_][\w.-]{0,99})([ \t]*[:=][ \t]*)"
+    r"(?<=[{,])(?<!\$\{)([ \t]*)([A-Za-z_][\w.-]{0,99})([ \t]*[:=][ \t]*)"
     r"([^\s,}\]\"'][^,}\]\n]*)")
 
 
@@ -495,6 +504,17 @@ def _flow(m: re.Match) -> str:
     if not _is_key(m.group(2), True) or _exempt(plain, m.group(2), True):
         return m.group(0)
     return m.group(1) + m.group(2) + m.group(3) + _MASK + m.group(4)[len(plain):]
+
+
+# A shell default: `${DB_PASSWORD:-x}`, `${TOKEN:=x}`. `${X:?message}`
+# is an error text, not a value.
+_EXPANSION = re.compile(r"\$\{([A-Za-z_]\w{0,99}):?[-=]([^}\n]{1,200})\}")
+
+
+def _expansion(m: re.Match) -> str:
+    if not _is_key(m.group(1), True) or _exempt(m.group(2), m.group(1), True):
+        return m.group(0)
+    return m.group(0)[:m.start(2) - m.start()] + _MASK + "}"
 
 
 # <password>x</password> (Maven settings.xml and the like)
@@ -648,6 +668,8 @@ def redact(text: str, mode: str = CODE) -> str:
             if config:
                 line = _INLINE.sub(_inline, line)
                 line = _FLOW.sub(_flow, line)
+                if "${" in line:
+                    line = _EXPANSION.sub(_expansion, line)
                 line = _XML.sub(_xml, line)
         out.append(line)
     text = "".join(out)

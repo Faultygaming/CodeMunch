@@ -123,6 +123,9 @@ LEAKS = [
     (CONFIG, "MAILGUN_API_KEY=key-3ax6xnjp29jd6fds4gc373sg\n", "3ax6xnjp29"),
     (CODE, 'SECRET_KEY = "abc-123-def"\n', "abc-123-def"),
     (CONFIG, "SECRET_KEY=abc-123-def\n", "abc-123-def"),
+    # A shell default is a value.
+    (CONFIG, f'TOKEN="${{TOKEN:-{PW}}}"\n', PW),
+    (CONFIG, f"export DB_PASSWORD=${{DB_PASSWORD:={PW}}}\n", PW),
 ]
 
 
@@ -204,6 +207,8 @@ def login(password: str, token: Token | None = None) -> bool:
     if token == "def":
         return False
     return check(password=password, token=token)
+
+pad_token = "[PAD]"
 """,
     "cpp": """\
 struct Session {
@@ -348,6 +353,16 @@ test-pass:
 \t@echo pass
 password: *default_pw
 Run `make` and set the token in the dashboard.
+"jsonwebtoken": "^9.0.2",
+"@octokit/auth-token": "~5.1.1",
+csrf-token = "1.0.0-rc.2"
+jsonwebtoken = "9.3.0"
+google-auth = ">=2.29"
+oauth-token = "*"
+API_TOKEN="${API_TOKEN:-}"
+: "${API_KEY:?set API_KEY}"
+id-token: write
+password_auth: disabled
 """
 
 
@@ -426,6 +441,7 @@ ADVERSARIAL = {
     "spans": _fill("`TOKEN=a"),
     "hunks": "diff --git a/.env b/.env\n@@ -1 +1 @@\n" + _fill("+password=x\n"),
     "diff headers": _fill("diff --git a/x b/.env\n"),
+    "expansions": _fill("${PASSWORD:-"),
 }
 
 
