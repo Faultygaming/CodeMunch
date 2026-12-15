@@ -10,6 +10,7 @@ from codemunch.db import (SCHEMA_VERSION, connect, foreign_index, index_path,
 from codemunch.engine import METHOD_PARENTS
 from codemunch.ident import make_id, split_id
 from codemunch.indexer import Indexer, require_repo
+from codemunch.langs import all_languages
 from codemunch.redact import mode_for, redact
 
 HARD_LIMIT = 500
@@ -66,6 +67,11 @@ def _file_filters(language: str | None, path_prefix: str | None):
     """SQL fragment and params restricting `f` (files) rows."""
     sql, params = "", []
     if language:
+        language = language.lower()
+        known = {lang.name for lang in all_languages()} | {"text"}
+        if language not in known:
+            raise ValueError(f"unknown language {language!r}; one of "
+                             + ", ".join(sorted(known)))
         sql += " AND f.language = ?"
         params.append(language)
     prefix = _norm_file(path_prefix)
@@ -182,7 +188,7 @@ class Query:
         """
         self._ensure_index()
         limit = min(max(int(limit), 1), HARD_LIMIT)
-        needle = query.lower()
+        needle = query.replace("::", ".").lower()
         pattern = f"%{_like_escape(needle)}%"
         sql = (
             "SELECT s.name, s.qualified, s.kind, f.path, s.start_line, "
@@ -311,6 +317,12 @@ class Query:
             if found is None:
                 return {"error": "not_found", "refreshed": True} if refreshed else None
             if found.get("ambiguous"):
+                # Changed or deleted files can leave stale rows in the
+                # list; re-index them and look again.
+                if attempt == 0 and self._refresh_stale(
+                        {m["file"] for m in found["matches"]}):
+                    refreshed = True
+                    continue
                 return {**found, "refreshed": True} if refreshed else found
             base = {"id": found["id"], "name": found["name"],
                     "kind": found["kind"], "file": found["file"],
@@ -335,6 +347,23 @@ class Query:
                         "too_big": True}
             refreshed = True
         return {**base, "stale": True}
+
+    def _refresh_stale(self, files: set) -> bool:
+        """Re-index those of files whose content changed; True if any."""
+        conn = self._conn()
+        try:
+            stored = dict(conn.execute(
+                "SELECT path, sha256 FROM files WHERE path IN (%s)"
+                % ",".join("?" * len(files)), sorted(files)))
+        finally:
+            conn.close()
+        changed = False
+        for rel, sha in stored.items():
+            data = self.indexer.read_checked(rel)
+            if data is None or hashlib.sha256(data).hexdigest() != sha:
+                self.indexer.reindex_file(rel)
+                changed = True
+        return changed
 
     def _notes(self, found: dict) -> list | None:
         """Markdown notes for a class-like symbol or a method.

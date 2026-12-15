@@ -7,6 +7,7 @@ higher level. Headings inside fenced code are not headings in the tree.
 Names have inline markup stripped so notes can match them to symbols.
 """
 from __future__ import annotations
+import html
 import re
 
 from codemunch.engine import Language, LineIndex, parse, signature
@@ -21,14 +22,15 @@ _STRIKE = re.compile(r"~~(.+?)~~")
 
 
 def strip_markup(text: str) -> str:
-    """Heading text without links, emphasis, code ticks or a closing #."""
+    """Heading text without links, emphasis, code ticks, HTML entities
+    or a closing #."""
     text = _CLOSING.sub("", text.strip())
     text = _LINK.sub(r"\1", text)
     text = _STRONG.sub(r"\2", text)
     text = _EM_STAR.sub(r"\1", text)
     text = _EM_UNDER.sub(r"\1", text)
     text = _STRIKE.sub(r"\1", text)
-    text = text.replace("`", "").replace("\\", "")
+    text = html.unescape(text.replace("`", "").replace("\\", ""))
     return " ".join(text.split())
 
 

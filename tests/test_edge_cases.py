@@ -117,3 +117,33 @@ def test_repo_outline_is_capped(tmp_path, monkeypatch):
     assert count(tree) == 10
     assert count(tree) + more(tree) == out["file_count"]
     assert "z" not in tree["subdirs"]
+
+
+def test_search_reads_double_colon_and_any_language_case(tmp_path):
+    import pytest
+    repo = _repo(tmp_path, {
+        "p.rs": "struct Point;\nimpl Point {\n    fn new() -> Point { Point }\n}\n",
+    })
+    q = Query(repo)
+    assert [s["id"] for s in q.search_symbols("Point::new")] == ["p.rs::Point.new"]
+    assert q.search_symbols("new", language="RUST")
+    with pytest.raises(ValueError, match="unknown language"):
+        q.search_symbols("new", language="rusty")
+
+
+def test_ambiguity_drops_rows_of_changed_files(tmp_path):
+    repo = _repo(tmp_path, {
+        "a.py": "def one():\n    pass\n",
+        "b.py": "def one():\n    pass\n",
+    })
+    q = Query(repo)
+    assert q.get_symbol_source("one")["ambiguous"] is True
+    (repo / "b.py").write_text("def two():\n    pass\n")
+    got = q.get_symbol_source("one")
+    assert got["id"] == "a.py::one"
+    assert got["refreshed"] is True
+
+
+def test_heading_names_unescape_html_entities():
+    from codemunch.langs.markdown import strip_markup
+    assert strip_markup("Box&lt;T&gt; and `Vec&amp;`") == "Box<T> and Vec&"
