@@ -96,6 +96,13 @@ def _build_symbol(src, target_node, outer_node, scope, kind) -> Symbol:
     }
 
 
+_BRANCHES = frozenset({
+    "if_statement", "elif_clause", "else_clause", "try_statement",
+    "except_clause", "except_group_clause", "finally_clause",
+    "with_statement",
+})
+
+
 def _walk(src, node, scope, parent_qualified, symbols, imports,
           depth: int = 0) -> bool:
     """Recurse into a 'block' or root. Emit symbols at this scope.
@@ -109,6 +116,13 @@ def _walk(src, node, scope, parent_qualified, symbols, imports,
         return True
     deep = False
     for child in node.children:
+        # `if TYPE_CHECKING:`, `try: ... except ImportError:` and `with`
+        # blocks define names in the enclosing scope.
+        if child.type in _BRANCHES or (child.type == "block"
+                                       and node.type in _BRANCHES):
+            deep |= _walk(src, child, scope, parent_qualified=parent_qualified,
+                          symbols=symbols, imports=imports, depth=depth + 1)
+            continue
         if child.type == "import_statement":
             imports.extend(_extract_plain_imports(child))
             continue

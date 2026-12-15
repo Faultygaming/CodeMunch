@@ -151,3 +151,20 @@ def test_docstring_truncated_to_500():
     from codemunch.langs import detect, extract_file
     result = extract_file(detect("m.py"), src, "m.py")
     assert len(result["symbols"][0]["docstring"]) == 500
+
+
+def test_definitions_under_if_try_with_are_kept():
+    from codemunch.langs import detect, extract_file
+    src = (b'import sys\nif sys.platform == "win32":\n    def home(): pass\n'
+           b"else:\n    def home(): pass\ntry:\n    from fast import speed\n"
+           b"except ImportError:\n    def speed(): pass\nclass K:\n"
+           b"    if True:\n        def m(self): pass\n"
+           b'with open("x") as f:\n    X = 1\n'
+           b"def f():\n    if 1:\n        def inner(): pass\n")
+    out = extract_file(detect("m.py"), src, "m.py")
+    assert [(s["kind"], s["path"], s["ordinal"]) for s in out["symbols"]] == [
+        ("function", "home", 1), ("function", "home", 2),
+        ("function", "speed", 1), ("class", "K", 1), ("method", "K.m", 1),
+        ("constant", "X", 1), ("function", "f", 1)]
+    assert ("fast", "speed") in [(i["module"], i.get("symbol"))
+                                 for i in out["imports"]]
