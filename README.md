@@ -219,7 +219,7 @@ python -m pytest tests/ -q
 ```
 
 The suite includes:
-- `test_no_network.py` — source-level grep guard (no `http`/`socket`/`subprocess` imports)
+- `test_no_network.py` — AST check: no network, socket or process imports or calls
 - `test_socket_tripwire.py` — runtime monkey-patch guarantee (zero sockets opened during full lifecycle)
 
 ## Attribution
