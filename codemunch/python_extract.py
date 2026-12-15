@@ -103,14 +103,28 @@ _BRANCHES = frozenset({
 })
 
 
+def _is_main_guard(node) -> bool:
+    """`if __name__ == "__main__":`, either operand order."""
+    if node.type != "if_statement":
+        return False
+    cond = node.child_by_field_name("condition")
+    if cond is None or cond.type != "comparison_operator":
+        return False
+    parts = sorted(c.text.decode("utf-8", "replace") for c in cond.children)
+    return parts in (['"__main__"', "==", "__name__"],
+                     ["'__main__'", "==", "__name__"])
+
+
 def _walk(src, node, scope, parent_qualified, symbols, imports,
-          depth: int = 0) -> bool:
+          depth: int = 0, constants: bool = True) -> bool:
     """Recurse into a 'block' or root. Emit symbols at this scope.
 
     `scope` is the dotted-path prefix used to build qualified names of
     symbols emitted at this level. `parent_qualified` is set when we are
     inside a class body (so emitted functions become methods).
     Returns True when classes nest past MAX_DEPTH and were cut off.
+    `constants` is False under `if __name__ == "__main__":`, whose
+    assignments are script locals, not module constants.
     """
     if depth > MAX_DEPTH:
         return True
@@ -121,7 +135,9 @@ def _walk(src, node, scope, parent_qualified, symbols, imports,
         if child.type in _BRANCHES or (child.type == "block"
                                        and node.type in _BRANCHES):
             deep |= _walk(src, child, scope, parent_qualified=parent_qualified,
-                          symbols=symbols, imports=imports, depth=depth + 1)
+                          symbols=symbols, imports=imports, depth=depth + 1,
+                          constants=constants and not (
+                              child.type == "block" and _is_main_guard(node)))
             continue
         if child.type == "import_statement":
             imports.extend(_extract_plain_imports(child))
@@ -132,7 +148,7 @@ def _walk(src, node, scope, parent_qualified, symbols, imports,
 
         # Module-level constants only (we only recurse into class bodies, never function bodies)
         if parent_qualified is None and child.type == "assignment":
-            const = _try_extract_constant(src, child, scope)
+            const = _try_extract_constant(src, child, scope) if constants else None
             if const is not None:
                 symbols.append(const)
             continue

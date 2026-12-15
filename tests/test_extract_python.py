@@ -168,3 +168,16 @@ def test_definitions_under_if_try_with_are_kept():
         ("constant", "X", 1), ("function", "f", 1)]
     assert ("fast", "speed") in [(i["module"], i.get("symbol"))
                                  for i in out["imports"]]
+
+
+def test_main_guard_assignments_are_not_constants():
+    from codemunch.langs import detect, extract_file
+    src = (b"LIMIT = 3\ndef main(): pass\n"
+           b'if __name__ == "__main__":\n    parser = make()\n'
+           b"    result = main()\n    def helper(): pass\n"
+           b"else:\n    MODE = 1\n"
+           b"if '__main__' == __name__:\n    args = 1\n")
+    out = extract_file(detect("cli.py"), src, "cli.py")
+    assert [(s["kind"], s["path"]) for s in out["symbols"]] == [
+        ("constant", "LIMIT"), ("function", "main"), ("function", "helper"),
+        ("constant", "MODE")]
