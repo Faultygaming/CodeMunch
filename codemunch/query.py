@@ -19,6 +19,10 @@ MAX_AMBIGUOUS = 20
 NOTES_MAX = 4096  # bytes of note text in a context bundle
 MAX_NOTES = 20
 OUTLINE_MAX_FILES = 2000  # file names listed by get_repo_outline
+# Caller scan budget: once the caller list is full, stop after this many
+# files or bytes read and report the cut.
+CALLER_FILE_BUDGET = 2000
+CALLER_BYTE_BUDGET = 64 << 20
 _DOC_KINDS = ("section", "patch")
 _CODE_SPAN = re.compile(r"`([^`\n]+)`")
 
@@ -90,8 +94,12 @@ def _file_filters(language: str | None, path_prefix: str | None):
     return sql, params
 
 
-def _word(name: str) -> re.Pattern:
-    return re.compile(r"(?<!\w)" + re.escape(name) + r"(?!\w)")
+def _word(name: str, flags: int = 0) -> re.Pattern:
+    """Whole-word name. The literal comes first and the left boundary is
+    a lookbehind after it, so re can scan for the literal; with the
+    lookbehind first, a miss over a large file costs 30 times more."""
+    n = re.escape(name)
+    return re.compile(n + r"(?<!\w" + n + r")(?!\w)", flags)
 
 
 # Languages that call each other's symbols.
@@ -121,7 +129,7 @@ _SHELL_QUOTED = re.compile(r"'[^'\n]*'|\"[^\"$`\n]*\"")
 _SHELL_COMMENT = re.compile(r"(?:^|\s)#.*")
 
 
-def _def_pattern(name: str, shell: bool) -> re.Pattern:
+def _def_pattern(name: str, shell: bool, flags: int = 0) -> re.Pattern:
     """A definition by keyword, for defs the index doesn't hold (a
     function nested in another): `def`, `fn`, `fun`, `func`,
     `function`, `sub`, and in shell `name()`."""
@@ -130,10 +138,10 @@ def _def_pattern(name: str, shell: bool) -> re.Pattern:
                r"(?:<[^<>\n]*>\s*)?(?:[\w.:]+[.:])?" + n + r"(?![\w$])")
     if shell:
         pattern += r"|^\s*" + n + r"\s*\(\s*\)\s*\{?\s*$"
-    return re.compile(pattern)
+    return re.compile(pattern, flags | re.M)
 
 
-def _form_pattern(name: str, kotlin: bool) -> re.Pattern:
+def _form_pattern(name: str, kotlin: bool, flags: int = 0) -> re.Pattern:
     """Call forms: `name(`, `.name(`, `name<T>(` with one level of
     nested `<>`, `::name`, `name::<`, `name!`, `@name`, `<Name`, and
     Kotlin's trailing lambda `name {`."""
@@ -145,16 +153,46 @@ def _form_pattern(name: str, kotlin: bool) -> re.Pattern:
         r"@(?:[\w.]+\.)?" + n + r"(?![\w$])", r"<" + n + r"(?![\w$])"]
     if kotlin:
         forms.append(word + r"\s*\{")
-    return re.compile("|".join(forms))
+    return re.compile("|".join(forms), flags | re.M)
 
 
-def _command_pattern(name: str) -> re.Pattern:
+def _form_hint(name: str, flags: int = 0) -> list[re.Pattern]:
+    """A superset of _form_pattern for a whole-file test. Each pattern
+    starts with a literal, which re scans for fast; one search with the
+    full alternation costs ten times more."""
+    n = re.escape(name)
+    return [re.compile(n + r"(?:\s*(?:<(?:[^<>()\n]|<[^<>()\n]*>){0,80}>\s*)?"
+                       r"\(|::<|!|\s*\{)", flags),
+            re.compile(r"::\s*" + n, flags), re.compile(r"@[\w.]*" + n, flags),
+            re.compile(r"<" + n, flags)]
+
+
+def _command_pattern(name: str, flags: int = 0) -> re.Pattern:
     """Shell call form: the name in command position, or the command
-    a `trap`, `xargs`, `nohup`, `sudo` or `command` runs."""
+    a `trap`, `xargs`, `nohup`, `sudo` or `command` runs. Multiline, so
+    one search can test a whole file."""
     return re.compile(
         r"(?:^|[;&|(`]|\$\(|(?<![\w-])(?:then|do|if|elif|else|while|until|"
         r"time|exec|xargs|nohup|sudo|command|!)\s|(?<![\w-])trap\s+['\"]?)"
-        r"\s*" + re.escape(name) + r"(?=\s|$|[;&|)`'\"])")
+        r"\s*" + re.escape(name) + r"(?=\s|$|[;&|)`'\"])", flags | re.M)
+
+
+def _hit_lines(pattern: re.Pattern, text: str) -> list[int]:
+    """Numbers of the lines that match pattern, counting `\n` only."""
+    out: list[int] = []
+    line_end = -1
+    counted, n = 0, 1
+    for m in pattern.finditer(text):
+        start = m.start()
+        if start <= line_end:
+            continue
+        n += text.count("\n", counted, start)
+        counted = start
+        out.append(n)
+        line_end = text.find("\n", start)
+        if line_end < 0:
+            break
+    return out
 
 
 def _bare_hit(name: str, line: str) -> bool | None:
@@ -654,7 +692,8 @@ class Query:
         if target is None or "source" not in target:
             return target
 
-        callers = self._callers(target, max_callers) if include_callers else []
+        callers, cut = (self._callers(target, max_callers) if include_callers
+                        else ([], False))
 
         imports_needed = []
         if include_imports:
@@ -671,6 +710,8 @@ class Query:
 
         out = {"target": target, "callers": callers,
                "imports_needed": imports_needed}
+        if cut:
+            out["callers_truncated"] = True
         if target.get("notes"):
             out["notes"], cut = self._note_text(target["notes"])
             if cut:
@@ -760,7 +801,7 @@ class Query:
                     return out
         return out
 
-    def _callers(self, target: dict, limit: int) -> list[dict]:
+    def _callers(self, target: dict, limit: int) -> tuple[list[dict], bool]:
         """Likely call sites of target, best first.
 
         Candidates are whole-word hits of the name, without the target
@@ -771,11 +812,12 @@ class Query:
         shell hits last among code; then the target's
         language, its family (Java and Kotlin, C and C++, TS and JS) and
         other code; then files that import the name or hold the target;
-        then lines with a call form; then path and line.
+        then lines with a call form; then path and line. True with the
+        list when the scan budget cut it short.
         """
         limit = min(int(limit), HARD_LIMIT)
         if limit <= 0:
-            return []
+            return [], False
         conn = self._conn()
         try:
             row = conn.execute("SELECT language FROM files WHERE path = ?",
@@ -810,50 +852,72 @@ class Query:
             return 2
 
         word = _word(name)
-        owner_word = (re.compile("|".join(_word(w).pattern for w in owners))
-                      if owners else None)
+        owner_words = [_word(w) for w in owners]
         defs = self._definitions(name)
         def_pats = {False: _def_pattern(name, False),
                     True: _def_pattern(name, True)}
         forms = {False: _form_pattern(name, False),
                  True: _form_pattern(name, True)}
+        hint = _form_hint(name)
         command = _command_pattern(name)
-        ps_form = re.compile(command.pattern + "|" + forms[False].pattern)
+        ps_form = re.compile(command.pattern + "|" + forms[False].pattern,
+                             re.M)
         first = set(importing)
         order = sorted(languages, key=lambda rel: (
             languages[rel] in _DOC_LANGUAGES, tier(rel), rel not in first, rel))
-        # Every file holding the name is read; only the best `limit`
-        # lines are kept, sorted.
+        # Only the best `limit` lines are kept, sorted. Once the list is
+        # full, a file that can't beat its last line is not redacted,
+        # and past the budget the scan stops.
         found: list[tuple] = []
+        files_read = bytes_read = 0
+        truncated = False
         for rel in order:
+            if len(found) >= limit and (files_read >= CALLER_FILE_BUDGET or
+                                        bytes_read >= CALLER_BYTE_BUDGET):
+                truncated = True
+                break
             data = self.indexer.read_checked(rel)
             if data is None:
                 continue
+            files_read += 1
+            bytes_read += len(data)
             text = data.decode("utf-8", errors="replace")
             if not word.search(text):
                 continue
             lang = languages.get(rel)
-            evidence = owner_word is None or rel == target["file"] or (
-                rel in owner_importing or bool(owner_word.search(text)))
+            evidence = not owners or rel == target["file"] or (
+                rel in owner_importing
+                or any(p.search(text) for p in owner_words))
             is_doc = lang in _DOC_LANGUAGES
             # Importing the name, or sharing the target's file, beats a
             # same-named local (a nested def, another class's method).
             near = rel in first or rel == target["file"]
-            # Skip the redaction when no line here can make the cut.
-            best = (is_doc, not evidence, False, tier(rel), not near, False,
-                    rel, 0)
-            if len(found) >= limit and best > found[-1][0]:
-                continue
-            # Matching the redacted text means a caller list can't
-            # confirm a masked value; redaction keeps every newline.
-            lines = redact(text, mode_for(lang, rel)).splitlines()
-            def_lines = {start_line + data.count(b"\n", start, at)
-                         for start, at, start_line in defs.get(rel, ())}
-            comment = _COMMENT.get(lang)
             bare = lang in _BARE_SHELL
             form = (command if bare else ps_form if lang == "powershell"
                     else forms[lang == "kotlin"])
-            for n, line in enumerate(lines, 1):
+
+            def rank(quoted, no_form, n, rel=rel, is_doc=is_doc,
+                     evidence=evidence, near=near):
+                return (is_doc, not evidence, quoted, tier(rel), not near,
+                        no_form, rel, n)
+
+            if len(found) >= limit:
+                if bare:
+                    some_form = command.search(text) is not None
+                else:
+                    some_form = any(p.search(text) for p in hint) or (
+                        lang == "powershell" and bool(command.search(text)))
+                if rank(False, not some_form, 0) > found[-1][0]:
+                    continue
+            hits = _hit_lines(word, text)
+            # Matching the redacted text means a caller list can't
+            # confirm a masked value; redaction keeps every newline.
+            lines = redact(text, mode_for(lang, rel)).split("\n")
+            def_lines = {start_line + data.count(b"\n", start, at)
+                         for start, at, start_line in defs.get(rel, ())}
+            comment = _COMMENT.get(lang)
+            for n in hits:
+                line = lines[n - 1].rstrip("\r")
                 if not word.search(line) or n in def_lines:
                     continue
                 if (rel == target["file"]
@@ -866,8 +930,7 @@ class Query:
                 quoted = _bare_hit(name, line) if bare else False
                 if quoted is None:
                     continue
-                key = (is_doc, not evidence, quoted, tier(rel), not near,
-                       form.search(line) is None, rel, n)
+                key = rank(quoted, form.search(line) is None, n)
                 if len(found) < limit or key < found[-1][0]:
                     bisect.insort(found, (key, line), key=lambda item: item[0])
                     del found[limit:]
@@ -891,7 +954,7 @@ class Query:
             out.append(ref)
             if len(out) >= limit:
                 break
-        return out
+        return out, truncated
 
     def _definitions(self, name: str) -> dict[str, list]:
         """(start_byte, def_byte, start_line) of symbols named name, by file."""

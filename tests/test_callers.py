@@ -204,3 +204,37 @@ def test_max_callers_zero_returns_none(tmp_path, limit):
     q = _repo(tmp_path, {"a.py": "def f():\n    pass\n", "b.py": "f()\n"})
     assert q.get_context_bundle("a.py::f", max_callers=limit)["callers"] == []
     assert _top(q, "a.py::f") == [("b.py", 1)]
+
+
+def test_scan_budget_cuts_after_the_list_is_full(tmp_path, monkeypatch):
+    files = {"pkg/util.py": "def config():\n    return {}\n",
+             # Last by path; importing the name puts it first in the scan.
+             "zz/use.py": "from pkg.util import config\n\nc = config()\n"}
+    for i in range(10):
+        files[f"m/f{i}.py"] = _lines("def f{i}(config):\n    return config['k']")
+    q = _repo(tmp_path, files)
+    full = q.get_context_bundle("pkg/util.py::config", max_callers=3)
+    assert "callers_truncated" not in full
+    # Other tests re-import codemunch; patch the globals Query uses.
+    module = Query._callers.__globals__
+    monkeypatch.setitem(module, "CALLER_FILE_BUDGET", 4)
+    cut = q.get_context_bundle("pkg/util.py::config", max_callers=3)
+    assert cut["callers_truncated"] is True
+    assert [(c["file"], c["line"]) for c in cut["callers"]][:2] == [
+        ("zz/use.py", 3), ("zz/use.py", 1)]
+    monkeypatch.setitem(module, "CALLER_FILE_BUDGET", 2000)
+    monkeypatch.setitem(module, "CALLER_BYTE_BUDGET", 1)
+    assert q.get_context_bundle("pkg/util.py::config",
+                                max_callers=3)["callers_truncated"] is True
+
+
+def test_callers_skip_files_without_a_call_form(tmp_path):
+    # Files with no call form can't beat a full list; a later file
+    # with `::name` or `<Name` still can.
+    files = {"src/widget.hpp": "struct Widget { void draw(); };\n",
+             "src/zz.cpp": "auto f = &Widget :: draw;\n"}
+    for i in range(8):
+        files[f"src/a{i}.cpp"] = _lines("int draw_{i} = 0; // draw")
+        files[f"src/b{i}.cpp"] = _lines("Widget w{i}; int draw = 1;")
+    q = _repo(tmp_path, files)
+    assert _top(q, "src/widget.hpp::Widget.draw")[0] == ("src/zz.cpp", 1)
