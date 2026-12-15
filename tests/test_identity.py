@@ -197,3 +197,53 @@ def test_constructor_kind_needs_a_class(tmp_path, name, src, path, kind):
     from codemunch.langs import detect, extract_file
     out = extract_file(detect(name), src.encode(), name)
     assert {s["kind"] for s in out["symbols"] if s["path"] == path} == {kind}
+
+
+CALLER_FILES = {
+    "src/Player.java": (
+        "class Player {\n    /** Starts play. */\n    void play() {\n"
+        "        play();\n    }\n}\n"),
+    "src/Other.java": "class Other {\n    void play() {}\n}\n",
+    "src/Game.java": "class Game {\n    void run(Player p) {\n        p.play();\n    }\n}\n",
+    "app/Main.kt": "fun main() {\n    Player().play()\n}\n",
+    "web/menu.ts": "export function start(p: any) {\n    p.play();\n}\n",
+    "ci.yml": "jobs:\n  play:\n    run: make play\n",
+    "README.md": "# Game\n\nCall `play()` to play.\n",
+    "Parser.ts": "export class Parser {\n    constructor(s: string) {}\n}\n",
+    "use.ts": "const p = new Parser(\"x\");\n",
+    "deploy.sh": "deploy() {\n    echo go\n}\ndeploy prod\n",
+}
+
+
+@pytest.fixture
+def callers_repo(tmp_path):
+    for rel, text in CALLER_FILES.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text)
+    (tmp_path / ".git").mkdir()
+    Indexer(tmp_path).reindex()
+    return Query(tmp_path)
+
+
+def test_context_bundle_callers_rank_code_first(callers_repo):
+    q = callers_repo
+    bundle = q.get_context_bundle("src/Player.java::Player.play", max_callers=10)
+    # Same language, then family, then other code, then docs. Definitions
+    # of other `play` methods and text without a call are left out.
+    assert [(c["file"], c["line"]) for c in bundle["callers"]] == [
+        ("src/Game.java", 3), ("app/Main.kt", 2), ("web/menu.ts", 2),
+        ("README.md", 3)]
+    first = q.get_context_bundle("src/Player.java::Player.play", max_callers=1)
+    assert [c["file"] for c in first["callers"]] == ["src/Game.java"]
+    # find_references stays a raw whole-word search.
+    refs = {(r["file"], r["line"]) for r in q.find_references("play")}
+    assert {("ci.yml", 2), ("ci.yml", 3), ("README.md", 3),
+            ("src/Other.java", 2), ("src/Player.java", 2)} <= refs
+
+
+def test_context_bundle_callers_of_constructor_and_shell_function(callers_repo):
+    q = callers_repo
+    ctor = q.get_context_bundle("Parser.ts::Parser.constructor")
+    assert [(c["file"], c["line"]) for c in ctor["callers"]] == [("use.ts", 1)]
+    sh = q.get_context_bundle("deploy.sh::deploy")
+    assert [(c["file"], c["line"]) for c in sh["callers"]] == [("deploy.sh", 4)]

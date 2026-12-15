@@ -173,8 +173,17 @@ mention it in backticks, as
 
 If a file changed since indexing, `get_symbol_source` and
 `get_context_bundle` re-index it and say `"refreshed": true`; a deleted
-file gives `"gone": true`. `search_symbols` reads the index as it is. Results are compact
-JSON without null fields.
+file gives `"gone": true`. `search_symbols` reads the index as it is.
+Results are compact JSON without null fields.
+
+`get_context_bundle` ranks callers by file: the target's language, then
+its family (Java and Kotlin, C and C++, TypeScript and JavaScript), other
+code, then Markdown, YAML, TOML, patches and plain text. A function,
+method, constructor or function-like macro matches only in call form
+(`name(`, `.name(`, `name!` for a Rust macro); shell, PowerShell and
+Make functions match as whole words. Lines that define a symbol of the
+same name are skipped. A `constructor`, `_init` or `__init__` is found by
+its class name. `find_references` stays a plain whole-word search.
 
 ## Tools
 
@@ -187,7 +196,7 @@ JSON without null fields.
 | `get_file_outline` | Symbols + imports for one file (no bodies) |
 | `get_repo_outline` | Nested tree + aggregate counts |
 | `find_references` | Whole-word matches in every indexed text file; filter by language, path prefix |
-| `get_context_bundle` | Target source + callers + needed imports |
+| `get_context_bundle` | Target source + likely callers + needed imports |
 
 ## Benchmark
 

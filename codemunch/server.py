@@ -155,9 +155,12 @@ def build_tools() -> list[Tool]:
              }),
         Tool(name="get_context_bundle",
              description=(
-                 "Target symbol source + up to N references outside it + "
+                 "Target symbol source + up to N likely callers + "
                  "imports the target uses, plus the text of its notes "
-                 "(at most 4 KiB). symbol and file work as in "
+                 "(at most 4 KiB). Callers come from the target's "
+                 "language first, then its family, other code, then docs "
+                 "and config; a function matches only as a call "
+                 "(`name(`). symbol and file work as in "
                  "get_symbol_source."),
              inputSchema={
                  "type": "object",

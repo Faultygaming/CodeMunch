@@ -85,6 +85,31 @@ def _word(name: str) -> re.Pattern:
     return re.compile(r"(?<!\w)" + re.escape(name) + r"(?!\w)")
 
 
+# Languages that call each other's symbols.
+_FAMILIES = {"java": "jvm", "kotlin": "jvm", "c": "c", "cpp": "c",
+             "typescript": "js", "tsx": "js", "javascript": "js"}
+_DOC_LANGUAGES = frozenset({"markdown", "yaml", "toml", "patch", "text"})
+# Functions called without parentheses: `deploy prod`.
+_BARE_CALLS = frozenset({"shell", "powershell", "make"})
+# Constructors called by their class name.
+_INIT_NAMES = frozenset({"constructor", "_init", "__init__"})
+
+
+def _call_pattern(name: str, kind: str, language: str | None,
+                  signature: str | None) -> re.Pattern:
+    """Call form for a function-like symbol: `name(`, `.name(`,
+    `::name(`, `name<T>(`, Rust `name!`. Whole word otherwise."""
+    if language in _BARE_CALLS:
+        return _word(name)
+    word = r"(?<![\w$])" + re.escape(name)
+    if kind == "macro" and language == "rust":
+        return re.compile(word + r"\s*!")
+    if kind in ("function", "method", "constructor") or (
+            kind in ("macro", "declaration") and "(" in (signature or "")):
+        return re.compile(word + r"\s*(?:<[^<>()\n]{0,80}>\s*)?\(")
+    return _word(name)
+
+
 class Query:
     """Read side of the index.
 
@@ -549,16 +574,7 @@ class Query:
         if target is None or "source" not in target:
             return target
 
-        callers = []
-        if include_callers:
-            for ref in self.find_references(target["name"],
-                                            limit=max_callers * 4):
-                if (ref["file"] == target["file"]
-                        and target["start_line"] <= ref["line"] <= target["end_line"]):
-                    continue
-                callers.append(ref)
-                if len(callers) >= max_callers:
-                    break
+        callers = self._callers(target, max_callers) if include_callers else []
 
         imports_needed = []
         if include_imports:
@@ -593,6 +609,13 @@ class Query:
         limit = min(max(int(limit), 1), HARD_LIMIT)
         if not name.strip():
             return []
+        importing, languages = self._files_for(name, language, path_prefix)
+        return self._scan(_word(name), importing + list(languages),
+                          languages, limit)
+
+    def _files_for(self, name: str, language: str | None = None,
+                   path_prefix: str | None = None) -> tuple[list, dict]:
+        """Files that import name, and every file's language, by path."""
         extra, extra_params = _file_filters(language, path_prefix)
         conn = self._conn()
         try:
@@ -606,14 +629,19 @@ class Query:
             languages = dict(conn.execute(
                 "SELECT f.path, f.language FROM files f WHERE 1=1" + extra
                 + " ORDER BY f.path", extra_params).fetchall())
-            rest = list(languages)
         finally:
             conn.close()
+        return importing, languages
 
-        pattern = _word(name)
+    def _scan(self, pattern: re.Pattern, order: list, languages: dict,
+              limit: int, skip=None) -> list[dict]:
+        """Lines matching pattern, file by file in order.
+
+        skip(rel, line, data) drops a hit before it counts.
+        """
         out: list[dict] = []
         done: set[str] = set()
-        for rel in importing + rest:
+        for rel in order:
             if rel in done:
                 continue
             done.add(rel)
@@ -629,7 +657,10 @@ class Query:
             # Matching the redacted text means a search can't confirm a
             # masked value.
             lines = redact(text, mode_for(languages.get(rel), rel)).splitlines()
-            hits = [n for n, line in enumerate(lines) if pattern.search(line)]
+            hits = [n + 1 for n, line in enumerate(lines)
+                    if pattern.search(line)]
+            if skip is not None:
+                hits = [n for n in hits if not skip(rel, n, data)]
             if not hits:
                 continue
             # Spans come from the index; refresh a changed file first so
@@ -638,10 +669,9 @@ class Query:
             if state == "gone":
                 continue
             spans = [] if state == "too_big" else self._spans(rel)
-            for n in hits:
-                lineno = n + 1
+            for lineno in hits:
                 ref = {"file": rel, "line": lineno,
-                       "snippet": lines[n].strip()[:200]}
+                       "snippet": lines[lineno - 1].strip()[:200]}
                 inner = self._innermost(spans, lineno)
                 if inner is not None:
                     ref["in"] = inner
@@ -649,6 +679,71 @@ class Query:
                 if len(out) >= limit:
                     return out
         return out
+
+    def _callers(self, target: dict, limit: int) -> list[dict]:
+        """Likely call sites of target, best first.
+
+        Files are ranked: the target's language, its family (Java and
+        Kotlin, C and C++, TS and JS), other code, then docs, config and
+        unparsed text. A function-like target matches only its call
+        form. Lines inside the target and lines that define a symbol of
+        the same name are skipped.
+        """
+        conn = self._conn()
+        try:
+            row = conn.execute("SELECT language FROM files WHERE path = ?",
+                               (target["file"],)).fetchone()
+        finally:
+            conn.close()
+        language = row[0] if row else None
+        name = target["name"]
+        path = target["id"].split("::", 1)[-1].rsplit("#", 1)[0].split(".")
+        if name in _INIT_NAMES and len(path) > 1:
+            name = path[-2]  # `new Parser(`, `Parser(`
+        pattern = _call_pattern(name, target["kind"], language,
+                                target.get("signature"))
+        importing, languages = self._files_for(name)
+        family = _FAMILIES.get(language, language)
+
+        def tier(rel):
+            lang = languages.get(rel)
+            if lang == language:
+                return 0
+            if _FAMILIES.get(lang, lang) == family:
+                return 1
+            return 3 if lang in _DOC_LANGUAGES else 2
+
+        first = set(importing)
+        order = sorted(languages, key=lambda rel: (tier(rel), rel not in first, rel))
+        defs = self._definitions(name)
+        def_lines: dict[str, set] = {}
+
+        def skip(rel, line, data):
+            if (rel == target["file"]
+                    and target["start_line"] <= line <= target["end_line"]):
+                return True
+            if rel not in defs:
+                return False
+            if rel not in def_lines:
+                def_lines[rel] = {start_line + data.count(b"\n", start, at)
+                                  for start, at, start_line in defs[rel]}
+            return line in def_lines[rel]
+
+        return self._scan(pattern, order, languages, limit, skip)
+
+    def _definitions(self, name: str) -> dict[str, list]:
+        """(start_byte, def_byte, start_line) of symbols named name, by file."""
+        conn = self._conn()
+        try:
+            out: dict[str, list] = {}
+            for rel, start, at, line in conn.execute(
+                    "SELECT f.path, s.start_byte, s.def_byte, s.start_line "
+                    "FROM symbols s JOIN files f ON s.file_id = f.id "
+                    "WHERE s.name = ?", (name,)):
+                out.setdefault(rel, []).append((start, at, line))
+            return out
+        finally:
+            conn.close()
 
     def _spans(self, rel: str) -> list[tuple[int, int, str]]:
         conn = self._conn()
