@@ -90,46 +90,102 @@ def _class_body_error(node):
 
 
 _MISPARSED = {"class": "class", "object": "object", "interface": "interface"}
+# Words that may come before the class keyword in a misparsed header.
+_MODIFIERS = frozenset({
+    "public", "private", "protected", "internal", "abstract", "open",
+    "sealed", "final", "data", "enum", "inner", "annotation", "value",
+    "inline", "expect", "actual", "companion", "fun",
+})
 
 
-def _misparsed(node):
+def _flatten(node):
+    """Leaves of a left-nested infix chain in order, or None past a
+    class header's length. Prose read as Kotlin nests thousands deep."""
+    tails = []
+    while node.type == "infix_expression":
+        kids = node.named_children
+        if len(kids) != 3 or len(tails) > 8:
+            return None
+        tails.append(kids[1:])
+        node = kids[0]
+    parts = [node]
+    for pair in reversed(tails):
+        parts.extend(pair)
+    return parts
+
+
+def _misparsed_parts(node):
     """Stacked annotations on a class followed by another annotated
-    declaration parse as `prefix_expression(annotation, ...,
-    infix_expression("class", Name, lambda_literal))`. Returns the infix
-    node, or None for any other prefix expression."""
+    declaration make the grammar read the class as an expression:
+    `[modifiers] class Name { ... }` becomes nested infix expressions,
+    inside a prefix expression per annotation or after the annotations
+    as siblings. With a modifier or type parameters the tail is a call
+    `Name<T> { ... }` whose trailing lambda is the body.
+
+    Returns (infix, kind, name node, body lambda), or None for any other
+    expression."""
     while node is not None and node.type == "prefix_expression":
         node = node.named_children[-1] if node.named_children else None
     if node is None or node.type != "infix_expression":
         return None
-    kids = node.named_children
-    if (len(kids) == 3 and kids[0].type == kids[1].type == "simple_identifier"
-            and text_of(kids[0]) in _MISPARSED
-            and kids[2].type == "lambda_literal"):
-        return node
-    return None
+    parts = _flatten(node)
+    if parts is None or len(parts) < 2 or any(p.type != "simple_identifier" for p in parts[:-1]):
+        return None
+    last = parts[-1]
+    if last.type == "lambda_literal":
+        if len(parts) < 3:
+            return None
+        name, words, body = parts[-2], parts[:-2], last
+    elif last.type == "call_expression":
+        kids = last.named_children
+        suffix = kids[-1] if len(kids) == 2 else None
+        if (kids[0].type != "simple_identifier" or suffix is None
+                or suffix.type != "call_suffix"):
+            return None
+        tail = suffix.named_children[-1] if suffix.named_children else None
+        if tail is None or tail.type != "annotated_lambda":
+            return None
+        body = _child(tail, "lambda_literal")
+        if body is None:
+            return None
+        name, words = kids[0], parts[:-1]
+    else:
+        return None
+    words = [text_of(w) for w in words]
+    if words[-1] not in _MISPARSED or not _MODIFIERS.issuperset(words[:-1]):
+        return None
+    kind = _MISPARSED[words[-1]]
+    if kind == "class" and "enum" in words:
+        kind = "enum"
+    return node, kind, name, body
 
 
 def _misparsed_name(node, source):
-    infix = _misparsed(node)
-    return text_of(infix.named_children[1]) if infix is not None else None
+    parts = _misparsed_parts(node)
+    return text_of(parts[2]) if parts is not None else None
 
 
 def _misparsed_kind(node, parent_kind):
-    infix = _misparsed(node)
-    return _MISPARSED[text_of(infix.named_children[0])] if infix else None
+    parts = _misparsed_parts(node)
+    return parts[1] if parts is not None else None
 
 
 def _misparsed_body(node):
-    infix = _misparsed(node)
-    return infix.named_children[2] if infix is not None else None
+    parts = _misparsed_parts(node)
+    return parts[3] if parts is not None else None
 
 
 def _lambda_members(node):
-    """Members of a misparsed class body (see `_misparsed`)."""
+    """Members of a misparsed class body (see `_misparsed_parts`)."""
     holder = node.parent
-    if holder is not None and holder.parent is not None and \
-            _misparsed(holder.parent) == holder.parent:
-        return node
+    anchor = holder
+    while anchor is not None and anchor.type in (
+            "lambda_literal", "annotated_lambda", "call_suffix",
+            "call_expression", "infix_expression"):
+        parts = _misparsed_parts(anchor) if anchor.type == "infix_expression" else None
+        if parts is not None:
+            return node if parts[3] == holder else None
+        anchor = anchor.parent
     return None
 
 
@@ -151,9 +207,12 @@ SPEC = Spec(
                                      body=None),
         "prefix_expression": Rule(kind=_misparsed_kind, name=_misparsed_name,
                                   body=_misparsed_body, container=True),
+        "infix_expression": Rule(kind=_misparsed_kind, name=_misparsed_name,
+                                 body=_misparsed_body, container=True),
     },
     transparent={"import_list": None, "ERROR": _class_body_error,
                  "statements": _lambda_members},
+    leading=frozenset({"annotation"}),
     comments=frozenset({"multiline_comment", "line_comment"}),
     doc_prefixes=("/**",),
     imports={"import_header": _import},

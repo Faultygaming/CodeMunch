@@ -238,6 +238,24 @@ def test_kotlin_one_line_class_keeps_its_method():
      b"    }\n\n    @D\n    class E\n}\n",
      [("class", "Outer", "class Outer"), ("class", "Outer.C", "@A @B class C"),
       ("method", "Outer.C.m", "fun m()"), ("class", "Outer.E", "@D class E")]),
+    # A modifier, or type parameters, turn the header into a call whose
+    # trailing lambda is the body.
+    (b'@A\n@B("x")\nsealed class R<out T> {\n    class Ok : R<Nothing>()\n}\n\n'
+     b"class N\n",
+     [("class", "R", "sealed class R<out T>"), ("class", "R.Ok", "class Ok : R<Nothing>()"),
+      ("class", "N", "class N")]),
+    (b'@A\n@B("x")\nabstract class C {\n    abstract fun f()\n}\n\n@D\nclass E\n',
+     [("class", "C", '@A @B("x") abstract class C'),
+      ("method", "C.f", "abstract fun f()"), ("class", "E", "@D class E")]),
+    (b'@A\n@B("x")\nprivate open class C {\n    fun f() {}\n}\n\n@D\nclass E\n',
+     [("class", "C", '@A @B("x") private open class C'),
+      ("method", "C.f", "fun f()"), ("class", "E", "@D class E")]),
+    (b'@A\n@B("x")\nsealed interface I {\n    object Click : I\n}\n\n@D\nclass E\n',
+     [("interface", "I", '@A @B("x") sealed interface I'),
+      ("object", "I.Click", "object Click : I"), ("class", "E", "@D class E")]),
+    (b'@A\n@B("x")\ninternal object O {\n    fun f() {}\n}\n\n@D\nclass E\n',
+     [("object", "O", '@A @B("x") internal object O'),
+      ("method", "O.f", "fun f()"), ("class", "E", "@D class E")]),
 ])
 def test_kotlin_stacked_annotations_keep_the_class(src, want):
     # The grammar reads `@A @B class C {}` before another annotated
