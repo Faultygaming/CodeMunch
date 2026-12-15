@@ -238,3 +238,26 @@ def test_callers_skip_files_without_a_call_form(tmp_path):
         files[f"src/b{i}.cpp"] = _lines("Widget w{i}; int draw = 1;")
     q = _repo(tmp_path, files)
     assert _top(q, "src/widget.hpp::Widget.draw")[0] == ("src/zz.cpp", 1)
+
+
+def test_type_evidence_stays_within_the_language_family(tmp_path):
+    files = {"app/store.py": "class Store:\n    def flush(self):\n        pass\n",
+             # Duck-typed: never names Store.
+             "app/zz/svc.py": ("class Svc:\n    def __init__(self, store):\n"
+                               "        self.store = store\n\n"
+                               "    def done(self):\n        self.store.flush()\n")}
+    for i in range(6):
+        files[f"web/s{i}.ts"] = (
+            'import { Store } from "./store";\n'
+            f"export function f{i}(store: Store) {{ store.flush(); }}\n")
+    q = _repo(tmp_path, files)
+    assert _top(q, "app/store.py::Store.flush")[0] == ("app/zz/svc.py", 6)
+
+
+def test_quoted_shell_call_beats_other_languages(tmp_path):
+    files = {"lib/clean.sh": '#!/bin/bash\ncleanup() {\n  rm -f "$TMPF"\n}\n',
+             "zz/main.sh": "#!/bin/bash\n. lib/clean.sh\ntrap 'cleanup' EXIT\n"}
+    for i in range(6):
+        files[f"py/m{i}.py"] = f"class W{i}:\n    def stop(self):\n        self.cleanup()\n"
+    q = _repo(tmp_path, files)
+    assert _top(q, "lib/clean.sh::cleanup")[0] == ("zz/main.sh", 3)

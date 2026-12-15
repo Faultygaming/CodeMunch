@@ -807,13 +807,14 @@ class Query:
         Candidates are whole-word hits of the name, without the target
         itself, lines that define a symbol of that name, and comment-only
         lines. Shell and Make files also drop hits in trailing comments,
-        paths, flags and assignments. Rank: docs and config last; for a
-        member, files that name its type (or define it) first; quoted
-        shell hits last among code; then the target's
-        language, its family (Java and Kotlin, C and C++, TS and JS) and
-        other code; then files that import the name or hold the target;
-        then lines with a call form; then path and line. True with the
-        list when the scan budget cut it short.
+        paths, flags and assignments. Rank: docs and config last, then
+        code outside the target's family (Java and Kotlin, C and C++,
+        TS and JS). Within the family: for a member, files that name its
+        type (or define it) first; quoted shell hits after other hits;
+        the target's language before the rest of its family; files that
+        import the name or hold the target; lines with a call form; then
+        path and line. True with the list when the scan budget cut it
+        short.
         """
         limit = min(int(limit), HARD_LIMIT)
         if limit <= 0:
@@ -863,8 +864,13 @@ class Query:
         ps_form = re.compile(command.pattern + "|" + forms[False].pattern,
                              re.M)
         first = set(importing)
+        # Scan in the order of the best key a file could reach, so a
+        # budget cut drops the least likely files.
+        known = owner_importing | {target["file"]} if owners else None
         order = sorted(languages, key=lambda rel: (
-            languages[rel] in _DOC_LANGUAGES, tier(rel), rel not in first, rel))
+            languages[rel] in _DOC_LANGUAGES, tier(rel) == 2,
+            known is not None and rel not in known, tier(rel),
+            rel not in first and rel != target["file"], rel))
         # Only the best `limit` lines are kept, sorted. Once the list is
         # full, a file that can't beat its last line is not redacted,
         # and past the budget the scan stops.
@@ -898,7 +904,10 @@ class Query:
 
             def rank(quoted, no_form, n, rel=rel, is_doc=is_doc,
                      evidence=evidence, near=near):
-                return (is_doc, not evidence, quoted, tier(rel), not near,
+                # Type evidence lifts a file within the target's language
+                # family, not across families.
+                t = tier(rel)
+                return (is_doc, t == 2, not evidence, quoted, t, not near,
                         no_form, rel, n)
 
             if len(found) >= limit:
