@@ -343,3 +343,66 @@ def test_module_call_beats_nested_locals(tmp_path):
     q = _repo(tmp_path, files)
     assert _top(q, "pkg/util.py::worker")[:2] == [("pkg/zz/run.py", 6),
                                                    ("pkg/zz/run.py", 5)]
+
+
+def test_one_line_delegates_are_callers(tmp_path):
+    files = {
+        "src/s/Store.java": ("package s;\npublic class Store {\n"
+                             "    public void flush() { }\n"
+                             # Same scope: an overload is not a caller.
+                             "    public void flush(int n) { flush(); }\n}\n"),
+        "src/w/Wrap.java": ("package w;\nimport s.Store;\nclass Wrap {\n"
+                            "    Store store;\n"
+                            "    public void flush() { store.flush(); }\n}\n"),
+        "src/w/Wrap.kt": ("package w\nimport s.Store\n"
+                          "class WrapK(val inner: Store) {\n"
+                          "    override fun flush() = inner.flush()\n}\n"),
+        "py/wrap.py": ("from s import Store\n\nclass WrapP:\n"
+                       "    def flush(self): self.store.flush()\n"),
+    }
+    for i in range(6):
+        files[f"src/b/Buf{i}.java"] = (
+            f"package b;\nclass Buf{i} {{\n    public void flush() {{ }}\n}}\n")
+    q = _repo(tmp_path, files)
+    every = _top(q, "src/s/Store.java::Store.flush", 50)
+    assert every[:2] == [("src/w/Wrap.java", 5), ("src/w/Wrap.kt", 4)]
+    assert ("py/wrap.py", 4) in every
+    # Bare definitions elsewhere and the overload stay out.
+    assert not any(f.startswith("src/b/") for f, _ in every)
+    assert ("src/s/Store.java", 4) not in every
+
+
+def test_nested_defs_stay_out_of_the_full_list(tmp_path):
+    files = {"pkg/util.py": "def worker():\n    return 1\n",
+             "pkg/zz/run.py": "from pkg.util import worker\nworker()\n"}
+    for i in range(6):
+        files[f"pkg/a/m{i}.py"] = (f"def outer{i}():\n    def worker():\n"
+                                   "        return 2\n    return worker()\n")
+    every = _top(_repo(tmp_path, files), "pkg/util.py::worker", 50)
+    assert not any(n == 2 for f, n in every if f.startswith("pkg/a/"))
+    assert len(every) == 8
+
+
+def test_calls_after_inline_comments_and_quoted_hashes(tmp_path):
+    q = _repo(tmp_path, {
+        "src/w.c": "void draw(void) {}\n",
+        "src/u.c": ("void u(void) {\n    /* hot */ draw();\n"
+                    "    draw(); /* ok */\n    /* draw() */ u();\n"
+                    "    /* draw(); */\n}\n"),
+        "lib.sh": "#!/bin/bash\ndeploy() {\n  :\n}\n",
+        "zz/a.sh": ('#!/bin/bash\necho "step # 1"; deploy x\n'
+                    "grep -v ' #' f | deploy y\n"
+                    "sed 's/ #.*//' f && deploy z\n"
+                    'echo "#"  # deploy later\n'),
+    })
+    assert _top(q, "src/w.c::draw", 20) == [("src/u.c", 2), ("src/u.c", 3)]
+    assert _top(q, "lib.sh::deploy", 20) == [
+        ("zz/a.sh", 2), ("zz/a.sh", 3), ("zz/a.sh", 4)]
+
+
+def test_form_feed_keeps_line_numbers(tmp_path):
+    q = _repo(tmp_path, {
+        "src/Store.java": "\f\nclass Store {\n    void flush() { }\n}\n",
+        "src/Use.java": "\f\nclass Use {\n    void a(Store s) { s.flush(); }\n}\n",
+    })
+    assert _top(q, "src/Store.java::Store.flush") == [("src/Use.java", 3)]

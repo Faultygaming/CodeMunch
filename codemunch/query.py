@@ -128,6 +128,10 @@ _COMMENT = {
 # call (`trap 'cleanup' EXIT`, `bash -c "deploy"`), so it ranks low.
 _SHELL_QUOTED = re.compile(r"'[^'\n]*'|\"[^\"$`\n]*\"")
 _SHELL_COMMENT = re.compile(r"(?:^|\s)#.*")
+# Every quoted string, `"$(x)"` too; only to find where a comment starts.
+_SHELL_STRING = re.compile(r"'[^'\n]*'|\"(?:[^\"\\\n]|\\.)*\"")
+# Closed C-style block comments on one line: `/* hot */ draw();`.
+_BLOCK_COMMENT = re.compile(r"/\*.*?\*/")
 
 
 def _def_pattern(name: str, shell: bool, flags: int = 0) -> re.Pattern:
@@ -239,7 +243,10 @@ def _bare_hit(name: str, line: str) -> bool | None:
     a path, a flag, a variable or an assignment; True when only inside
     quotes; False otherwise."""
     pat = re.compile(r"(?<![\w/$=.-])" + re.escape(name) + r"(?![\w/=.-])")
-    text = _SHELL_COMMENT.sub(" ", line)
+    # A `#` inside quotes doesn't start a comment: `echo "a # b"; deploy`.
+    masked = _SHELL_STRING.sub(lambda m: " " * len(m.group()), line)
+    cut = _SHELL_COMMENT.search(masked)
+    text = line[:cut.start()] if cut else line
     if pat.search(text) is None:
         return None
     return pat.search(_SHELL_QUOTED.sub(" ", text)) is None
@@ -894,6 +901,7 @@ class Query:
         word = _word(name)
         owner_words = [_word(w) for w in owners]
         defs = self._definitions(name)
+        scope = ".".join(path[:-1])
         def_pats = {False: _def_pattern(name, False),
                     True: _def_pattern(name, True)}
         forms = {False: _form_pattern(name, False),
@@ -963,19 +971,34 @@ class Query:
             # Matching the redacted text means a caller list can't
             # confirm a masked value; redaction keeps every newline.
             lines = redact(text, mode_for(lang, rel)).split("\n")
-            def_lines = {start_line + data.count(b"\n", start, at)
-                         for start, at, start_line in defs.get(rel, ())}
+            # Definitions of the name in the target's own scope (twins,
+            # overloads) are dropped; one elsewhere is kept only when it
+            # calls the name after its own, like a delegate
+            # `void flush() { store.flush(); }`.
+            same_scope, other_defs = set(), set()
+            for start, at, start_line, spath in defs.get(rel, ()):
+                n = start_line + data.count(b"\n", start, at)
+                if rel == target["file"] and spath.rpartition(".")[0] == scope:
+                    same_scope.add(n)
+                else:
+                    other_defs.add(n)
             comment = _COMMENT.get(lang)
             for n in hits:
                 line = lines[n - 1].rstrip("\r")
-                if not word.search(line) or n in def_lines:
+                if not word.search(line) or n in same_scope:
                     continue
                 if (rel == target["file"]
                         and target["start_line"] <= n <= target["end_line"]):
                     continue
-                if comment is not None and comment.match(line):
+                if comment is _SLASH_COMMENT:
+                    code = _BLOCK_COMMENT.sub(" ", line)
+                    if comment.match(code) or not word.search(code):
+                        continue
+                elif comment is not None and comment.match(line):
                     continue
-                if not is_doc and def_pats[bare].search(line):
+                head = (word.search(line) if n in other_defs else
+                        None if is_doc else def_pats[bare].search(line))
+                if head is not None and not form.search(line, head.end()):
                     continue
                 quoted = _bare_hit(name, line) if bare else False
                 if quoted is None:
@@ -1028,15 +1051,17 @@ class Query:
                 and _imports_file(target, rel, lang, module, symbol)}
 
     def _definitions(self, name: str) -> dict[str, list]:
-        """(start_byte, def_byte, start_line) of symbols named name, by file."""
+        """(start_byte, def_byte, start_line, path) of symbols named
+        name, by file."""
         conn = self._conn()
         try:
             out: dict[str, list] = {}
-            for rel, start, at, line in conn.execute(
-                    "SELECT f.path, s.start_byte, s.def_byte, s.start_line "
+            for rel, start, at, line, spath in conn.execute(
+                    "SELECT f.path, s.start_byte, s.def_byte, s.start_line, "
+                    "s.path "
                     "FROM symbols s JOIN files f ON s.file_id = f.id "
                     "WHERE s.name = ?", (name,)):
-                out.setdefault(rel, []).append((start, at, line))
+                out.setdefault(rel, []).append((start, at, line, spath))
             return out
         finally:
             conn.close()
