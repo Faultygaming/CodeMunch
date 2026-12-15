@@ -222,7 +222,7 @@ def test_scan_budget_cuts_after_the_list_is_full(tmp_path, monkeypatch):
     assert cut["callers_truncated"] is True
     assert [(c["file"], c["line"]) for c in cut["callers"]][:2] == [
         ("zz/use.py", 3), ("zz/use.py", 1)]
-    monkeypatch.setitem(module, "CALLER_FILE_BUDGET", 2000)
+    monkeypatch.setitem(module, "CALLER_FILE_BUDGET", 20_000)
     monkeypatch.setitem(module, "CALLER_BYTE_BUDGET", 1)
     assert q.get_context_bundle("pkg/util.py::config",
                                 max_callers=3)["callers_truncated"] is True

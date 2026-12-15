@@ -172,6 +172,18 @@ def _form_hint(name: str, flags: int = 0) -> list[re.Pattern]:
             re.compile(r"<" + n, flags)]
 
 
+def _hint_hit(hint: list[re.Pattern], text: str) -> bool:
+    """True if any hint matches. The first hint starts with the bare
+    name, so a hit inside a longer word (`load_config(` for `config`) is
+    skipped here rather than in the pattern, which keeps the literal
+    scan fast."""
+    for m in hint[0].finditer(text):
+        i = m.start()
+        if i == 0 or not (text[i - 1].isalnum() or text[i - 1] in "_$"):
+            return True
+    return any(p.search(text) for p in hint[1:])
+
+
 def _command_pattern(name: str, flags: int = 0,
                      powershell: bool = False) -> re.Pattern:
     """Shell call form: the name in command position, or the command
@@ -993,7 +1005,7 @@ class Query:
                 if bare:
                     some_form = pats.command.search(text) is not None
                 else:
-                    some_form = any(p.search(text) for p in pats.hint) or (
+                    some_form = _hint_hit(pats.hint, text) or (
                         lang == "powershell"
                         and bool(pats.ps_command.search(text)))
                 if rank(False, not some_form, 0) > found[-1][0]:

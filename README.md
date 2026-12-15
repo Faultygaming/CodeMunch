@@ -207,7 +207,7 @@ A caller that never names the type (`var s = ...; s.flush()`) ranks with
 other same-named calls. A function passed as a value still appears,
 lower. A `constructor`, `_init` or `__init__` is found by its class
 name. `max_callers: 0` returns none. Once the list is full, the scan
-stops after 2,000 files or 64 MB and the bundle says
+stops after 20,000 files or 64 MB and the bundle says
 `"callers_truncated": true`.
 `find_references` stays a plain whole-word search.
 
