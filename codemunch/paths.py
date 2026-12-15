@@ -1,5 +1,6 @@
 """Path safety: allowlist enforcement and normalization."""
 from __future__ import annotations
+import fnmatch
 import os
 import stat
 from pathlib import Path
@@ -87,6 +88,20 @@ _BUILTIN_SKIP = [
     "wg*.conf", "**/wireguard/*.conf",
     "*.pyc", "*.pyo", "*.so", "*.dll", "*.exe", "*.dylib",
 ]
+
+# History backups and XDG history paths, matched on the file name and
+# its folder only: as gitignore patterns, `*_history` would also skip
+# everything under a source folder like `order_history/`.
+_HISTORY_NAMES = (".*history*", "*_history", "*_history~", "*_history.bak",
+                  "fish_history*")
+_HISTORY_PATHS = ("zsh/history", "bash/history")
+
+
+def _is_history(low: str) -> bool:
+    name = low.rsplit("/", 1)[-1]
+    if any(fnmatch.fnmatchcase(name, p) for p in _HISTORY_NAMES):
+        return True
+    return any(low == p or low.endswith("/" + p) for p in _HISTORY_PATHS)
 
 _SMALL_READ = 4096
 IGNORE_FILE_MAX = 1024 * 1024
@@ -219,7 +234,7 @@ class FileFilter:
         low = rel.lower()
         if low.rsplit("/", 1)[-1] in ALWAYS_PRUNE:
             return True
-        if self._builtin.match_file(low):
+        if self._builtin.match_file(low) or _is_history(low):
             return True
         return self._ignored(rel, is_dir=False)
 

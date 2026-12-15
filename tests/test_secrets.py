@@ -36,6 +36,10 @@ SLACK = "xo" + "xb-" + "1234567890-abcdefghij"
     "AppData/Roaming/Microsoft/Windows/PowerShell/PSReadLine/ConsoleHost_history.txt",
     ".python_history", ".node_repl_history", ".mysql_history", ".sqlite_history",
     ".Rhistory", ".lesshst", ".viminfo", "_viminfo",
+    ".bash_history.bak", ".zsh_history~", ".bash_history-01234.tmp",
+    "zsh_history", "bash_history", "old/zsh_history.bak",
+    ".config/zsh/history", ".local/state/bash/history",
+    ".local/share/fish/fish_history.bak",
     ".ZHISTORY", "Fish_History", "consolehost_HISTORY.TXT", ".Python_History",
     ".envrc", "prod.env", "config/app.env", ".env.local", "keys/private.asc",
     "backup.pgp", "htpasswd", "auth.json", "vault.kdbx", "release.keystore",
@@ -55,6 +59,7 @@ def test_credential_files_are_skipped(tmp_path, rel):
     "app.conf", "Keystore.kt", "src/environment.py", "docs/env.md",
     "src/Envelope.kt", "src/auth.py", "assets/ascii.txt",
     "src/history.py", "docs/history.md", "HISTORY.md", "src/shell_history.rs",
+    "order_history/models.py", "src/history/index.ts", "zsh/history.md",
 ])
 def test_ordinary_files_are_kept(tmp_path, rel):
     assert not FileFilter(tmp_path).skip_file(rel)
@@ -74,10 +79,16 @@ def test_credential_files_never_reach_references(tmp_path):
         assert q.find_references(word) == []
 
 
+@pytest.mark.parametrize("rel", ["order_history", "app/zsh", "bash"])
+def test_history_patterns_keep_directories(tmp_path, rel):
+    assert not FileFilter(tmp_path).skip_dir(rel)
+
+
 def test_histories_never_reach_references(tmp_path):
     (tmp_path / ".git").mkdir()
     for rel in (".zhistory", ".histfile", "fish/fish_history",
-                "PSReadLine/ConsoleHost_history.txt", ".python_history"):
+                "PSReadLine/ConsoleHost_history.txt", ".python_history",
+                ".zsh_history~", ".bash_history.bak", ".config/zsh/history"):
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / rel).write_text(f"mysql -uroot -p{FAKE}\n")
     (tmp_path / "run.sh").write_text("mysql -uroot\n")
