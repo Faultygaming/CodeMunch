@@ -22,7 +22,7 @@ deliberately omitted.
 
 ## Status
 
-- 873 tests; symlink and FIFO tests skip where the OS lacks them
+- 874 tests; symlink and FIFO tests skip where the OS lacks them
 - Benchmark suite under `bench/` runs against a target repo and reports
   bytes-saved vs full-file baseline (see [Benchmark](#benchmark))
 - An AST import check and a runtime socket tripwire both confirm zero egress
@@ -180,7 +180,7 @@ as it is. Results are compact JSON without null fields.
 
 `get_context_bundle` lists callers from the whole-word hits of the
 name. It leaves out the target, lines that define a symbol of that name,
-and comment-only lines. In shell, PowerShell and Make files it also
+and comment-only lines. In shell and Make files it also
 leaves out paths, flags, variables and assignments, and ranks a name
 inside quotes below the other code. The rank, best first:
 

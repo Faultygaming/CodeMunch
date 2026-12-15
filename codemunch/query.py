@@ -98,8 +98,9 @@ def _word(name: str) -> re.Pattern:
 _FAMILIES = {"java": "jvm", "kotlin": "jvm", "c": "c", "cpp": "c",
              "typescript": "js", "tsx": "js", "javascript": "js"}
 _DOC_LANGUAGES = frozenset({"markdown", "yaml", "toml", "patch", "text"})
-# Functions called without parentheses: `deploy prod`.
-_BARE_CALLS = frozenset({"shell", "powershell", "make"})
+# Functions called without parentheses: `deploy prod`. PowerShell
+# also has `$obj.Method()` and `$x=Get-Thing`, so it keeps those hits.
+_BARE_SHELL = frozenset({"shell", "make"})
 # Constructors called by their class name.
 _INIT_NAMES = frozenset({"constructor", "_init", "__init__"})
 
@@ -764,7 +765,7 @@ class Query:
 
         Candidates are whole-word hits of the name, without the target
         itself, lines that define a symbol of that name, and comment-only
-        lines. Shell-like files also drop hits in trailing comments,
+        lines. Shell and Make files also drop hits in trailing comments,
         paths, flags and assignments. Rank: docs and config last; for a
         member, files that name its type (or define it) first; quoted
         shell hits last among code; then the target's
@@ -817,6 +818,7 @@ class Query:
         forms = {False: _form_pattern(name, False),
                  True: _form_pattern(name, True)}
         command = _command_pattern(name)
+        ps_form = re.compile(command.pattern + "|" + forms[False].pattern)
         first = set(importing)
         order = sorted(languages, key=lambda rel: (
             languages[rel] in _DOC_LANGUAGES, tier(rel), rel not in first, rel))
@@ -831,20 +833,26 @@ class Query:
             if not word.search(text):
                 continue
             lang = languages.get(rel)
-            # Matching the redacted text means a caller list can't
-            # confirm a masked value; redaction keeps every newline.
-            lines = redact(text, mode_for(lang, rel)).splitlines()
-            def_lines = {start_line + data.count(b"\n", start, at)
-                         for start, at, start_line in defs.get(rel, ())}
             evidence = owner_word is None or rel == target["file"] or (
                 rel in owner_importing or bool(owner_word.search(text)))
             is_doc = lang in _DOC_LANGUAGES
             # Importing the name, or sharing the target's file, beats a
             # same-named local (a nested def, another class's method).
             near = rel in first or rel == target["file"]
+            # Skip the redaction when no line here can make the cut.
+            best = (is_doc, not evidence, False, tier(rel), not near, False,
+                    rel, 0)
+            if len(found) >= limit and best > found[-1][0]:
+                continue
+            # Matching the redacted text means a caller list can't
+            # confirm a masked value; redaction keeps every newline.
+            lines = redact(text, mode_for(lang, rel)).splitlines()
+            def_lines = {start_line + data.count(b"\n", start, at)
+                         for start, at, start_line in defs.get(rel, ())}
             comment = _COMMENT.get(lang)
-            bare = lang in _BARE_CALLS
-            form = command if bare else forms[lang == "kotlin"]
+            bare = lang in _BARE_SHELL
+            form = (command if bare else ps_form if lang == "powershell"
+                    else forms[lang == "kotlin"])
             for n, line in enumerate(lines, 1):
                 if not word.search(line) or n in def_lines:
                     continue

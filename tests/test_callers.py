@@ -36,27 +36,30 @@ def _docs(name):
 def test_python_decorators(tmp_path):
     q = _repo(tmp_path, {
         "pkg/util.py": "def retry(fn):\n    return fn\n",
-        "pkg/app.py": ("from pkg import util\nfrom pkg.util import retry\n\n"
-                       "@retry\ndef a():\n    pass\n\n"
-                       "@util.retry\ndef b():\n    pass\n"),
+        "pkg/app.py": ("from pkg.util import retry\n\n"
+                       "@retry\ndef a():\n    pass\n"),
+        # Imports the module, not the name.
+        "pkg/jobs.py": "from pkg import util\n\n\n@util.retry\ndef b():\n    pass\n",
         "a/labels.py": _lines('LABEL_{i} = "retry"'),
         "a/notes.py": _lines("# retry() is slow {i}"),
         "README.md": _docs("retry"),
     })
     top = _top(q, "pkg/util.py::retry")
-    assert ("pkg/app.py", 4) in top and ("pkg/app.py", 8) in top
+    assert ("pkg/app.py", 3) in top and ("pkg/jobs.py", 4) in top
 
 
 def test_tsx_component(tmp_path):
     q = _repo(tmp_path, {
         "web/api.tsx": "export function UserCard(props: any) {\n  return null;\n}\n",
+        # The decoys share the importing file, so only the call form
+        # lifts the JSX line.
         "web/app.tsx": ('import { UserCard } from "./api";\n'
-                        "export function App() {\n"
+                        + _lines('const k{i} = "UserCard";')
+                        + "export function App() {\n"
                         '  return <div><UserCard id="1" /></div>;\n}\n'),
-        "a/names.tsx": _lines('export const k{i} = "UserCard";'),
         "README.md": _docs("UserCard"),
     })
-    assert ("web/app.tsx", 3) in _top(q, "web/api.tsx::UserCard")
+    assert ("web/app.tsx", 9) in _top(q, "web/api.tsx::UserCard")
 
 
 def test_function_values_and_nested_defs(tmp_path):
@@ -148,12 +151,12 @@ def test_header_declaration_and_rust_impl_use_their_type(tmp_path):
 def test_rust_turbofish(tmp_path):
     q = _repo(tmp_path, {
         "src/parser.rs": "pub fn decode<T: Default>(s: &str) -> T {\n    T::default()\n}\n",
-        "src/main.rs": ("mod parser;\nuse parser::decode;\n\nfn main() {\n"
-                        '    let c = decode::<u32>("1");\n}\n'),
+        "src/main.rs": ("mod parser;\n\nfn main() {\n"
+                        '    let c = parser::decode::<u32>("1");\n}\n'),
         "a/names.rs": _lines('pub const K{i}: &str = "decode";'),
         "README.md": _docs("decode"),
     })
-    assert ("src/main.rs", 5) in _top(q, "src/parser.rs::decode")
+    assert ("src/main.rs", 4) in _top(q, "src/parser.rs::decode")
 
 
 def test_kotlin_trailing_lambda(tmp_path):
@@ -184,6 +187,16 @@ def test_shell_callers_skip_comments_strings_and_paths(tmp_path):
         ("run.sh", 3), ("run.sh", 4), ("run.sh", 8), ("run.sh", 11),
         ("run.sh", 7)]
     assert ("run.sh", 10) in _top(q, "lib.sh::cleanup")
+
+
+def test_powershell_member_and_assignment_calls(tmp_path):
+    q = _repo(tmp_path, {
+        "lib.ps1": ("class Store {\n    [void] Flush() { }\n}\n"
+                    "function Get-Thing {\n    return 1\n}\n"),
+        "use.ps1": ". ./lib.ps1\n$s = [Store]::new()\n$s.Flush()\n$r=Get-Thing\n",
+    })
+    assert _top(q, "lib.ps1::Store.Flush") == [("use.ps1", 3)]
+    assert _top(q, "lib.ps1::Get-Thing") == [("use.ps1", 4)]
 
 
 @pytest.mark.parametrize("limit", [0, -5])
