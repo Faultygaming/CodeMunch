@@ -31,7 +31,12 @@ SLACK = "xo" + "xb-" + "1234567890-abcdefghij"
     "keystore.properties", "AuthKey_ABC.p8", "server.ppk", "vault.kdbx",
     "client.ovpn", "wg0.conf", "etc/wireguard/home.conf", ".my.cnf", ".s3cfg",
     "netrc.example", "ci/deploy.netrc", "pgpass.conf", ".bash_history",
-    "logs/.psql_history",
+    "logs/.psql_history", ".zhistory", ".zsh_history", ".histfile",
+    ".local/share/fish/fish_history",
+    "AppData/Roaming/Microsoft/Windows/PowerShell/PSReadLine/ConsoleHost_history.txt",
+    ".python_history", ".node_repl_history", ".mysql_history", ".sqlite_history",
+    ".Rhistory", ".lesshst", ".viminfo", "_viminfo",
+    ".ZHISTORY", "Fish_History", "consolehost_HISTORY.TXT", ".Python_History",
     ".envrc", "prod.env", "config/app.env", ".env.local", "keys/private.asc",
     "backup.pgp", "htpasswd", "auth.json", "vault.kdbx", "release.keystore",
     "upload.jks", "id_ed25519_sk",
@@ -49,6 +54,7 @@ def test_credential_files_are_skipped(tmp_path, rel):
     "docs/tokens.md", "config.yaml", "settings.toml",
     "app.conf", "Keystore.kt", "src/environment.py", "docs/env.md",
     "src/Envelope.kt", "src/auth.py", "assets/ascii.txt",
+    "src/history.py", "docs/history.md", "HISTORY.md", "src/shell_history.rs",
 ])
 def test_ordinary_files_are_kept(tmp_path, rel):
     assert not FileFilter(tmp_path).skip_file(rel)
@@ -66,6 +72,17 @@ def test_credential_files_never_reach_references(tmp_path):
     q = Query(tmp_path)
     for word in ("password", "_authToken", "user"):
         assert q.find_references(word) == []
+
+
+def test_histories_never_reach_references(tmp_path):
+    (tmp_path / ".git").mkdir()
+    for rel in (".zhistory", ".histfile", "fish/fish_history",
+                "PSReadLine/ConsoleHost_history.txt", ".python_history"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(f"mysql -uroot -p{FAKE}\n")
+    (tmp_path / "run.sh").write_text("mysql -uroot\n")
+    Indexer(tmp_path).reindex()
+    assert [r["file"] for r in Query(tmp_path).find_references("mysql")] == ["run.sh"]
 
 
 @pytest.mark.parametrize("src, secret", [

@@ -65,7 +65,10 @@ _BUILTIN_SKIP = [
     "**/.aws/credentials", "**/.ssh/**", "secrets.yaml", "secrets.json",
     # Credential stores of common tools.
     ".netrc", "_netrc", "netrc.*", "*.netrc", ".npmrc", ".yarnrc.yml",
-    ".pypirc", ".pgpass", "pgpass.conf", ".*_history",
+    ".pypirc", ".pgpass", "pgpass.conf",
+    # Shell and REPL histories hold typed passwords (`mysql -p...`).
+    ".*_history", ".*history", ".histfile", "fish_history",
+    "consolehost_history.txt", ".lesshst", ".viminfo", "_viminfo",
     ".my.cnf", ".s3cfg", ".boto", ".git-credentials", ".htpasswd",
     "htpasswd", "auth.json",
     ".dockercfg", "**/.docker/config.json", "**/.kube/**", "kubeconfig",
