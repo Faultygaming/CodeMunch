@@ -22,7 +22,7 @@ deliberately omitted.
 
 ## Status
 
-- 872 tests; symlink and FIFO tests skip where the OS lacks them
+- 873 tests; symlink and FIFO tests skip where the OS lacks them
 - Benchmark suite under `bench/` runs against a target repo and reports
   bytes-saved vs full-file baseline (see [Benchmark](#benchmark))
 - An AST import check and a runtime socket tripwire both confirm zero egress
@@ -180,16 +180,23 @@ as it is. Results are compact JSON without null fields.
 
 `get_context_bundle` lists callers from the whole-word hits of the
 name. It leaves out the target, lines that define a symbol of that name,
-and comment-only lines; in shell, PowerShell and Make files also names
-inside strings, paths and assignments. Docs and config (Markdown, YAML,
-TOML, patches, plain text) rank last. For a method, files that name its
-type come first, so other classes' `flush()` calls sink. Then come the
-target's language, its family (Java and Kotlin, C and C++, TypeScript
-and JavaScript) and other code. Within that, lines with a call form rank
-higher: `name(`, `name<T>(`, `::name`, `name::<`, `name!`, `@name`,
-`<Name`, a Kotlin trailing lambda, a shell command. A function passed
-as a value still appears, lower. A `constructor`, `_init` or `__init__`
-is found by its class name. `max_callers: 0` returns none.
+and comment-only lines. In shell, PowerShell and Make files it also
+leaves out paths, flags, variables and assignments, and ranks a name
+inside quotes below the other code. The rank, best first:
+
+1. Code before docs and config (Markdown, YAML, TOML, patches, text).
+2. For a member, files that name its type, so other classes' `flush()`
+   calls sink. For Rust `impl Flush for Store`, either name counts.
+3. The target's language, then its family (Java and Kotlin, C and C++,
+   TypeScript and JavaScript), then other code.
+4. Files that import the name or hold the target.
+5. Lines with a call form: `name(`, `name<T>(`, `::name`, `name::<`,
+   `name!`, `@name`, `<Name`, a Kotlin trailing lambda, a shell command.
+6. Path and line.
+
+A function passed as a value still appears, lower. A `constructor`,
+`_init` or `__init__` is found by its class name. `max_callers: 0`
+returns none.
 `find_references` stays a plain whole-word search.
 
 ## Tools

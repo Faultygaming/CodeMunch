@@ -1,5 +1,6 @@
 """Query layer: SQL → tool response shapes."""
 from __future__ import annotations
+import bisect
 import hashlib
 import re
 import sqlite3
@@ -101,8 +102,6 @@ _DOC_LANGUAGES = frozenset({"markdown", "yaml", "toml", "patch", "text"})
 _BARE_CALLS = frozenset({"shell", "powershell", "make"})
 # Constructors called by their class name.
 _INIT_NAMES = frozenset({"constructor", "_init", "__init__"})
-# Caller lines read before ranking; files are read best tier first.
-CALLER_SCAN_MAX = 5000
 
 # Lines that are only a comment, by language.
 _HASH_COMMENT = re.compile(r"\s*#")
@@ -115,9 +114,10 @@ _COMMENT = {
                     _SLASH_COMMENT),
     "lua": re.compile(r"\s*--"),
 }
-# Shell text that can't hold a call: quoted strings without `$(` or a
-# backtick, and a trailing comment.
-_SHELL_QUOTED = re.compile(r"'[^'\n]*'|\"[^\"$`\n]*\"|(?:^|\s)#.*")
+# Shell quoting and trailing comments. A quoted name can still be a
+# call (`trap 'cleanup' EXIT`, `bash -c "deploy"`), so it ranks low.
+_SHELL_QUOTED = re.compile(r"'[^'\n]*'|\"[^\"$`\n]*\"")
+_SHELL_COMMENT = re.compile(r"(?:^|\s)#.*")
 
 
 def _def_pattern(name: str, shell: bool) -> re.Pattern:
@@ -148,18 +148,23 @@ def _form_pattern(name: str, kotlin: bool) -> re.Pattern:
 
 
 def _command_pattern(name: str) -> re.Pattern:
-    """Shell call form: the name in command position."""
+    """Shell call form: the name in command position, or the command
+    a `trap`, `xargs`, `nohup`, `sudo` or `command` runs."""
     return re.compile(
         r"(?:^|[;&|(`]|\$\(|(?<![\w-])(?:then|do|if|elif|else|while|until|"
-        r"time|exec|!)\s)\s*" + re.escape(name) + r"(?=\s|$|[;&|)`])")
+        r"time|exec|xargs|nohup|sudo|command|!)\s|(?<![\w-])trap\s+['\"]?)"
+        r"\s*" + re.escape(name) + r"(?=\s|$|[;&|)`'\"])")
 
 
-def _bare_hit(name: str, line: str) -> bool:
-    """A shell-like line names `name` outside strings, comments, paths
-    and assignments."""
-    text = _SHELL_QUOTED.sub(" ", line)
+def _bare_hit(name: str, line: str) -> bool | None:
+    """How a shell-like line names `name`: None when only in a comment,
+    a path, a flag, a variable or an assignment; True when only inside
+    quotes; False otherwise."""
     pat = re.compile(r"(?<![\w/$=.-])" + re.escape(name) + r"(?![\w/=.-])")
-    return pat.search(text) is not None
+    text = _SHELL_COMMENT.sub(" ", line)
+    if pat.search(text) is None:
+        return None
+    return pat.search(_SHELL_QUOTED.sub(" ", text)) is None
 
 
 class Query:
@@ -759,11 +764,13 @@ class Query:
 
         Candidates are whole-word hits of the name, without the target
         itself, lines that define a symbol of that name, and comment-only
-        lines. Shell-like files also drop hits in strings, paths and
-        assignments. Rank: docs and config last; for a method, files
-        that name its type (or define it) first; then the target's
+        lines. Shell-like files also drop hits in trailing comments,
+        paths, flags and assignments. Rank: docs and config last; for a
+        member, files that name its type (or define it) first; quoted
+        shell hits last among code; then the target's
         language, its family (Java and Kotlin, C and C++, TS and JS) and
-        other code; then lines with a call form; then path and line.
+        other code; then files that import the name or hold the target;
+        then lines with a call form; then path and line.
         """
         limit = min(int(limit), HARD_LIMIT)
         if limit <= 0:
@@ -780,13 +787,17 @@ class Query:
         is_init = name in _INIT_NAMES and len(path) > 1
         if is_init:
             name = path[-2]  # `new Parser(`, `Parser(`
-        # The type a method belongs to. A constructor is found by that
+        # The type or namespace a member belongs to: `Widget` for a
+        # method or a header declaration, `Flush` and `Store` for a
+        # Rust `impl Flush for Store`. A constructor is found by that
         # name already, so every hit names it.
-        owner = None
-        if target["kind"] == "method" and len(path) > 1:
-            owner = path[-2]
+        owners: list[str] = []
+        if (len(path) > 1 and not is_init and language not in _DOC_LANGUAGES
+                and target["kind"] not in _DOC_KINDS):
+            owners = [w for part in path[-2].split(" for ")
+                      for w in re.findall(r"[A-Za-z_]\w*", part)[:1]]
         importing, languages = self._files_for(name)
-        owner_importing = set(self._files_for(owner)[0]) if owner else set()
+        owner_importing = {rel for w in owners for rel in self._files_for(w)[0]}
         family = _FAMILIES.get(language, language)
 
         def tier(rel):
@@ -798,7 +809,8 @@ class Query:
             return 2
 
         word = _word(name)
-        owner_word = _word(owner) if owner else None
+        owner_word = (re.compile("|".join(_word(w).pattern for w in owners))
+                      if owners else None)
         defs = self._definitions(name)
         def_pats = {False: _def_pattern(name, False),
                     True: _def_pattern(name, True)}
@@ -808,10 +820,10 @@ class Query:
         first = set(importing)
         order = sorted(languages, key=lambda rel: (
             languages[rel] in _DOC_LANGUAGES, tier(rel), rel not in first, rel))
+        # Every file holding the name is read; only the best `limit`
+        # lines are kept, sorted.
         found: list[tuple] = []
         for rel in order:
-            if len(found) >= CALLER_SCAN_MAX:
-                break
             data = self.indexer.read_checked(rel)
             if data is None:
                 continue
@@ -824,9 +836,12 @@ class Query:
             lines = redact(text, mode_for(lang, rel)).splitlines()
             def_lines = {start_line + data.count(b"\n", start, at)
                          for start, at, start_line in defs.get(rel, ())}
-            evidence = owner is None or rel == target["file"] or (
+            evidence = owner_word is None or rel == target["file"] or (
                 rel in owner_importing or bool(owner_word.search(text)))
             is_doc = lang in _DOC_LANGUAGES
+            # Importing the name, or sharing the target's file, beats a
+            # same-named local (a nested def, another class's method).
+            near = rel in first or rel == target["file"]
             comment = _COMMENT.get(lang)
             bare = lang in _BARE_CALLS
             form = command if bare else forms[lang == "kotlin"]
@@ -840,12 +855,14 @@ class Query:
                     continue
                 if not is_doc and def_pats[bare].search(line):
                     continue
-                if bare and not _bare_hit(name, line):
+                quoted = _bare_hit(name, line) if bare else False
+                if quoted is None:
                     continue
-                key = (is_doc, not evidence, tier(rel),
+                key = (is_doc, not evidence, quoted, tier(rel), not near,
                        form.search(line) is None, rel, n)
-                found.append((key, line))
-        found.sort(key=lambda item: item[0])
+                if len(found) < limit or key < found[-1][0]:
+                    bisect.insort(found, (key, line), key=lambda item: item[0])
+                    del found[limit:]
         out: list[dict] = []
         states: dict[str, list | None] = {}
         for key, line in found:

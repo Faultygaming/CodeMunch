@@ -158,7 +158,7 @@ def build_tools() -> list[Tool]:
                  "Target symbol source + up to N likely callers + "
                  "imports the target uses, plus the text of its notes "
                  "(at most 4 KiB). Callers are whole-word hits ranked "
-                 "best first: for a method, files naming its type; then "
+                 "best first: for a member, files naming its type; then "
                  "the target's language, its family, other code, docs "
                  "and config last; call forms (`name(`, `::name`, "
                  "`@name`, `<Name`) before other mentions. symbol and "

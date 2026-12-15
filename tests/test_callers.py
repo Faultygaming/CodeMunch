@@ -67,14 +67,16 @@ def test_function_values_and_nested_defs(tmp_path):
                        "    t = threading.Thread(target=worker)\n"
                        "    jobs = list(map(worker, []))\n"),
         # A nested def of the same name is not indexed; its def line is
-        # not a caller.
-        "pkg/other.py": "def run():\n    def worker():\n        return 1\n    return 2\n",
+        # not a caller, and its local calls rank below the importer.
+        "pkg/other.py": ("def run():\n    def worker():\n        return 1\n"
+                         "    return worker()\n"),
         "a/notes.py": _lines("# worker() runs here {i}"),
+        "a/labels.py": _lines('LABEL_{i} = "worker"'),
         "a/run.js": _lines("worker({i});"),
         "README.md": _docs("worker"),
     })
     top = _top(q, "pkg/util.py::worker")
-    assert ("pkg/app.py", 5) in top and ("pkg/app.py", 6) in top
+    assert top[:3] == [("pkg/app.py", 2), ("pkg/app.py", 5), ("pkg/app.py", 6)]
     every = _top(q, "pkg/util.py::worker", 50)
     assert ("pkg/other.py", 2) not in every
     assert not any(f == "a/notes.py" for f, _ in every)
@@ -124,6 +126,25 @@ def test_cpp_method_reference_and_make_unique(tmp_path):
     assert ("src/main.cpp", 5) in _top(q, "src/widget.hpp::Widget.draw")
 
 
+def test_header_declaration_and_rust_impl_use_their_type(tmp_path):
+    files = {
+        "src/widget.hpp": "class Widget {\npublic:\n    void draw() const;\n};\n",
+        "src/main.cpp": ('#include "widget.hpp"\n'
+                         "void show(Widget &w) {\n    w.draw();\n}\n"),
+        "src/store.rs": ("pub struct Store;\npub trait Flush { fn flush(&self); }\n"
+                         "impl Flush for Store {\n    fn flush(&self) {}\n}\n"),
+        "src/use_store.rs": ("use crate::store::{Flush, Store};\n"
+                             "fn go(s: &Store) {\n    s.flush();\n}\n"),
+    }
+    for i in range(6):
+        files[f"src/a{i}.cpp"] = f"struct A{i} {{ void draw(); }};\nvoid A{i}::draw() {{}}\nvoid f{i}(A{i} a) {{ a.draw(); }}\n"
+        files[f"src/a{i}.rs"] = f"struct A{i};\nimpl A{i} {{\n    fn flush(&self) {{}}\n}}\nfn g{i}(a: A{i}) {{ a.flush(); }}\n"
+    q = _repo(tmp_path, files)
+    assert _top(q, "src/widget.hpp::Widget.draw")[0] == ("src/main.cpp", 3)
+    assert _top(q, "src/store.rs::Flush for Store.flush")[0] == (
+        "src/use_store.rs", 3)
+
+
 def test_rust_turbofish(tmp_path):
     q = _repo(tmp_path, {
         "src/parser.rs": "pub fn decode<T: Default>(s: &str) -> T {\n    T::default()\n}\n",
@@ -147,14 +168,22 @@ def test_kotlin_trailing_lambda(tmp_path):
 
 def test_shell_callers_skip_comments_strings_and_paths(tmp_path):
     q = _repo(tmp_path, {
-        "lib.sh": 'deploy() {\n    echo "deploying $1"\n}\n',
+        "lib.sh": ('deploy() {\n    echo "deploying $1"\n}\n'
+                   "cleanup() {\n    rm -f x\n}\n"),
         "run.sh": ("# deploy everything\nsource ./lib.sh\ndeploy prod\n"
                    "if deploy staging; then echo ok; fi\n"
                    "DEPLOY_DIR=/srv/deploy\ncd deploy/ || exit 1\n"
-                   'echo "deploy done"\nout="$(deploy dev)"\n'),
+                   'echo "deploy done"\nout="$(deploy dev)"\n'
+                   "run --deploy x  # deploy later\n"
+                   "trap 'cleanup' EXIT\nparallel deploy ::: a b\n"),
+        "a/names.sh": _lines('echo "cleanup {i}"'),
     })
+    # Comments, paths, flags and assignments are dropped; a quoted name
+    # is kept below the plain calls.
     assert _top(q, "lib.sh::deploy", 20) == [
-        ("run.sh", 3), ("run.sh", 4), ("run.sh", 8)]
+        ("run.sh", 3), ("run.sh", 4), ("run.sh", 8), ("run.sh", 11),
+        ("run.sh", 7)]
+    assert ("run.sh", 10) in _top(q, "lib.sh::cleanup")
 
 
 @pytest.mark.parametrize("limit", [0, -5])
