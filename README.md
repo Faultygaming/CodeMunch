@@ -25,7 +25,7 @@ deliberately omitted.
 - 847 tests; symlink and FIFO tests skip where the OS lacks them
 - Benchmark suite under `bench/` runs against a target repo and reports
   bytes-saved vs full-file baseline (see [Benchmark](#benchmark))
-- Source grep + runtime socket tripwire both confirm zero egress
+- An AST import check and a runtime socket tripwire both confirm zero egress
 
 ## Install
 
@@ -221,7 +221,7 @@ python -m pytest tests/ -q
 ```
 
 The suite includes:
-- `test_no_network.py` — AST check: no network, socket or process imports or calls
+- `test_no_network.py` — AST check: no `http`, `socket`, `subprocess` or other network and process imports or calls
 - `test_socket_tripwire.py` — runtime monkey-patch guarantee (zero sockets opened during full lifecycle)
 
 ## Attribution

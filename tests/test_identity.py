@@ -275,6 +275,15 @@ def test_gone_name_is_looked_up_again(tmp_path):
     found = q.get_symbol_source("helper")
     assert found["id"] == "b.py::K.helper"
     assert found["refreshed"] is True
+    # The next hit's file changed too: it is refreshed, not stale.
+    q = _repo(tmp_path / "r3", {"a.py": "def helper():\n    pass\n",
+                                "b.py": "class K:\n    def helper(self):\n        pass\n"})
+    (tmp_path / "r3" / "a.py").unlink()
+    (tmp_path / "r3" / "b.py").write_text(
+        "X = 1\n\nclass K:\n    def helper(self):\n        pass\n")
+    found = q.get_symbol_source("helper")
+    assert (found["id"], found["start_line"]) == ("b.py::K.helper", 4)
+    assert "stale" not in found
     # An id stays gone.
     q = _repo(tmp_path / "r2", {"a.py": "def helper():\n    pass\n"})
     (tmp_path / "r2" / "a.py").unlink()

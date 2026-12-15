@@ -358,7 +358,9 @@ class Query:
         self._ensure_index()
         refreshed = False
         gone = None
-        for attempt in range(2):
+        # A third pass only after a name's file was gone: the next hit
+        # may need its own refresh.
+        for attempt in range(3):
             found = self._lookup(symbol, file)
             if found is None and gone is not None:
                 return gone
@@ -385,7 +387,7 @@ class Query:
                 if refreshed:
                     result["refreshed"] = True
                 return result
-            if attempt == 1:
+            if attempt == 2 or (attempt == 1 and gone is None):
                 break
             outcome = self.indexer.reindex_file(found["file"])
             if outcome == "gone":
@@ -757,6 +759,7 @@ class Query:
                                   for start, at, start_line in defs[rel]}
             return line in def_lines[rel]
 
+        limit = min(max(int(limit), 1), HARD_LIMIT)
         return self._scan(pattern, order, languages, limit, skip)
 
     def _definitions(self, name: str) -> dict[str, list]:
