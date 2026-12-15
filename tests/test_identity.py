@@ -247,3 +247,42 @@ def test_context_bundle_callers_of_constructor_and_shell_function(callers_repo):
     assert [(c["file"], c["line"]) for c in ctor["callers"]] == [("use.ts", 1)]
     sh = q.get_context_bundle("deploy.sh::deploy")
     assert [(c["file"], c["line"]) for c in sh["callers"]] == [("deploy.sh", 4)]
+
+
+def _repo(tmp_path, files):
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text)
+    (tmp_path / ".git").mkdir()
+    Indexer(tmp_path).reindex()
+    return Query(tmp_path)
+
+
+def test_namespace_function_named_like_its_namespace_is_listed(tmp_path):
+    q = _repo(tmp_path, {
+        "log.hpp": "namespace ui {\nnamespace log {\nvoid log(const char* m);\n}\n}\n",
+        "log.cpp": '#include "log.hpp"\nvoid ui::log::log(const char* m) {\n}\n'})
+    found = q.get_symbol_source("log")
+    assert found["ambiguous"] is True
+    assert "log.cpp::ui.log.log" in [m["id"] for m in found["matches"]]
+
+
+def test_gone_name_is_looked_up_again(tmp_path):
+    q = _repo(tmp_path, {"a.py": "def helper():\n    pass\n",
+                         "b.py": "class K:\n    def helper(self):\n        pass\n"})
+    assert q.get_symbol_source("helper")["id"] == "a.py::helper"
+    (tmp_path / "a.py").unlink()
+    found = q.get_symbol_source("helper")
+    assert found["id"] == "b.py::K.helper"
+    assert found["refreshed"] is True
+    # An id stays gone.
+    q = _repo(tmp_path / "r2", {"a.py": "def helper():\n    pass\n"})
+    (tmp_path / "r2" / "a.py").unlink()
+    assert q.get_symbol_source("a.py::helper")["gone"] is True
+
+
+def test_names_stored_with_double_colons(tmp_path):
+    q = _repo(tmp_path, {"NOTES.md": "# Widget::draw\n\nRedraws.\n"})
+    assert [r["id"] for r in q.search_symbols("Widget::draw")] == [
+        "NOTES.md::Widget::draw"]
+    assert q.get_symbol_source("Widget::draw")["id"] == "NOTES.md::Widget::draw"

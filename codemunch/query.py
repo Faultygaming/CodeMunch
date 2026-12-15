@@ -28,12 +28,20 @@ _SYM_COLS = (
 )
 
 
+# Kinds a constructor gives way to.
+_CLASS_KINDS = frozenset({"class", "struct", "record", "enum", "object",
+                          "interface"})
+
+
 def _prefer(rows: list, name: str) -> list:
     """Narrow suffix matches: a row whose path is the text wins, and a
-    constructor gives way to its class (`Store` vs `Store.Store`)."""
+    constructor gives way to its class (`Store` vs `Store.Store`). A
+    namespace function `log::log` is not dropped for its namespace."""
     exact = [r for r in rows if r[2] == name]
     if exact:
         return exact
+    if not any(r[5] in _CLASS_KINDS for r in rows):
+        return rows
     other = [r for r in rows if r[5] != "constructor"]
     return other or rows
 
@@ -213,24 +221,29 @@ class Query:
         """
         self._ensure_index()
         limit = min(max(int(limit), 1), HARD_LIMIT)
-        needle = query.replace("::", ".").lower()
+        # `::` reads as `.`, and also matches names stored with `::`.
+        raw = query.lower()
+        needle = raw.replace("::", ".")
         pattern = f"%{_like_escape(needle)}%"
+        raw_pattern = f"%{_like_escape(raw)}%"
         sql = (
             "SELECT s.name, s.qualified, s.kind, f.path, s.start_line, "
             "s.end_line, s.signature, SUBSTR(s.docstring, 1, 200), "
             "s.path, s.ordinal "
             "FROM symbols s JOIN files f ON s.file_id = f.id "
             "WHERE (LOWER(s.name) LIKE ? ESCAPE '\\' "
+            "OR LOWER(s.qualified) LIKE ? ESCAPE '\\' "
+            "OR LOWER(s.name) LIKE ? ESCAPE '\\' "
             "OR LOWER(s.qualified) LIKE ? ESCAPE '\\')"
         )
-        params: list = [pattern, pattern]
+        params: list = [pattern, pattern, raw_pattern, raw_pattern]
         if kind:
             sql += " AND s.kind = ?"
             params.append(kind)
         extra, extra_params = _file_filters(language, path_prefix)
-        sql += extra + (" ORDER BY LOWER(s.name) = ? DESC, s.qualified, "
+        sql += extra + (" ORDER BY LOWER(s.name) IN (?, ?) DESC, s.qualified, "
                         "f.path, s.start_line LIMIT ?")
-        params += extra_params + [needle, limit]
+        params += extra_params + [needle, raw, limit]
         conn = self._conn()
         try:
             return [
@@ -282,8 +295,15 @@ class Query:
         return self._by_name(conn, text, file)
 
     def _by_name(self, conn, text: str, file: str | None) -> list[dict]:
-        """Exact qualified name, then path or name suffix, in file if given."""
-        name = text.replace("::", ".")
+        """Exact qualified name, then path or name suffix, in file if given.
+        `::` reads as `.`; a name stored with `::` (a Markdown heading)
+        is tried as written when that finds nothing."""
+        rows = self._by_name_as(conn, text.replace("::", "."), file)
+        if not rows and "::" in text:
+            rows = self._by_name_as(conn, text, file)
+        return rows
+
+    def _by_name_as(self, conn, name: str, file: str | None) -> list[dict]:
         where_file = " AND f.path = :file" if file is not None else ""
         params = {"t": name, "n": len(name), "file": file}
         order = " ORDER BY f.path, s.start_line"
@@ -337,8 +357,11 @@ class Query:
         """
         self._ensure_index()
         refreshed = False
+        gone = None
         for attempt in range(2):
             found = self._lookup(symbol, file)
+            if found is None and gone is not None:
+                return gone
             if found is None:
                 return {"error": "not_found", "refreshed": True} if refreshed else None
             if found.get("ambiguous"):
@@ -366,7 +389,12 @@ class Query:
                 break
             outcome = self.indexer.reindex_file(found["file"])
             if outcome == "gone":
-                return {"id": found["id"], "file": found["file"], "gone": True}
+                gone = {"id": found["id"], "file": found["file"], "gone": True}
+                if attempt == 0 and symbol.strip() != found["id"]:
+                    # A name, not an id: another file may define it too.
+                    refreshed = True
+                    continue
+                return gone
             if outcome == "too_big":
                 return {"id": found["id"], "file": found["file"],
                         "too_big": True}

@@ -153,7 +153,8 @@ with the same path in that file: Rust `#[cfg]` twins, Java overloads,
 
 `get_symbol_source` and `get_context_bundle` take an id, a qualified name
 (Python `pkg.mod.func`, Java `com.example.Type.method`), a path or a bare
-name; `::` reads as `.`. When more than one symbol matches, the result is
+name; `::` reads as `.`, and a name stored with `::` (a Markdown heading)
+matches as written. When more than one symbol matches, the result is
 `{"ambiguous": true, "count": N, "matches": [...]}` with up to 20 ids to
 retry. Pass `file` to narrow the search. Outside an exact id, a code
 symbol wins over a Markdown section or patch with the same name, a
@@ -173,8 +174,9 @@ mention it in backticks, as
 
 If a file changed since indexing, `get_symbol_source` and
 `get_context_bundle` re-index it and say `"refreshed": true`; a deleted
-file gives `"gone": true`. `search_symbols` reads the index as it is.
-Results are compact JSON without null fields.
+file gives `"gone": true`. For a name rather than an id, the lookup first
+runs once more without the deleted file. `search_symbols` reads the index
+as it is. Results are compact JSON without null fields.
 
 `get_context_bundle` ranks callers by file: the target's language, then
 its family (Java and Kotlin, C and C++, TypeScript and JavaScript), other
