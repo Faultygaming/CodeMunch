@@ -445,14 +445,31 @@ ADVERSARIAL = {
 }
 
 
+# Linear work of the same size: every line holds a hint word.
+BASELINE = _fill("the token key, pass\n")
+
+
+def _elapsed(text: str, mode: str) -> float:
+    t0 = time.perf_counter()
+    redact(text, mode)
+    return time.perf_counter() - t0
+
+
 @pytest.mark.parametrize("name", sorted(ADVERSARIAL))
 def test_adversarial_input_is_fast(name):
+    # Catastrophic backtracking on 1 MiB takes minutes. The slowest case
+    # takes about 0.4 s on a desktop, 2.5x the baseline. A slow or shared
+    # runner can pass 1 s, so a case over it is timed again and compared
+    # with the baseline timed now, in the same process.
     text = ADVERSARIAL[name]
     regions = name in ("fences", "open fence", "spans", "hunks", "diff headers")
     for mode in (CODE, CONFIG, MARKDOWN, PATCH) if regions else (CODE, CONFIG):
-        t0 = time.perf_counter()
-        redact(text, mode)
-        assert time.perf_counter() - t0 < 1.0, (name, mode)
+        took = _elapsed(text, mode)
+        if took < 1.0:
+            continue
+        took = min(took, _elapsed(text, mode))
+        base = _elapsed(BASELINE, mode)
+        assert took < 20 * base, (name, mode, took, base)
 
 
 def test_tools_mask_leaks_and_keep_code(tmp_path, monkeypatch):
