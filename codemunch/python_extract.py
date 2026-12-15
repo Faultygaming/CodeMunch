@@ -1,11 +1,8 @@
 """Tree-sitter-based Python symbol extraction."""
 from __future__ import annotations
 from typing import TypedDict
-from tree_sitter_language_pack import get_language
 
 from codemunch.engine import MAX_DEPTH, parse
-
-_LANGUAGE = get_language("python")
 
 
 class Symbol(TypedDict, total=False):
