@@ -22,7 +22,7 @@ deliberately omitted.
 
 ## Status
 
-- 874 tests; symlink and FIFO tests skip where the OS lacks them
+- 906 tests; symlink and FIFO tests skip where the OS lacks them
 - Benchmark suite under `bench/` runs against a target repo and reports
   bytes-saved vs full-file baseline (see [Benchmark](#benchmark))
 - An AST import check and a runtime socket tripwire both confirm zero egress
@@ -178,25 +178,37 @@ file gives `"gone": true`. For a name rather than an id, the lookup first
 runs once more without the deleted file. `search_symbols` reads the index
 as it is. Results are compact JSON without null fields.
 
-`get_context_bundle` lists callers from the whole-word hits of the
-name. It leaves out the target, lines that define a symbol of that name,
-and comment-only lines. In shell and Make files it also
-leaves out paths, flags, variables and assignments, and ranks a name
-inside quotes below the other code. The rank, best first:
+`get_context_bundle` lists callers as ranked text matches, not from a
+call graph, so it can miss a caller or list a line that isn't one. The
+candidates are the whole-word hits of the name. It leaves out the
+target, same-named definitions in the target's scope, and comment-only
+lines. A same-named definition elsewhere stays when it calls the name,
+like `void flush() { store.flush(); }`. In shell and Make files it also
+leaves out paths, flags, variables and assignments. PowerShell names
+match in any case. The rank, best first:
 
 1. Code before docs and config (Markdown, YAML, TOML, patches, text).
-2. For a member, files that name its type, so other classes' `flush()`
+2. The target's family (Java and Kotlin, C and C++, TypeScript and
+   JavaScript) before other code.
+3. For a member, files that name its type, so other classes' `flush()`
    calls sink. For Rust `impl Flush for Store`, either name counts.
-3. The target's language, then its family (Java and Kotlin, C and C++,
-   TypeScript and JavaScript), then other code.
-4. Files that import the name or hold the target.
-5. Lines with a call form: `name(`, `name<T>(`, `::name`, `name::<`,
-   `name!`, `@name`, `<Name`, a Kotlin trailing lambda, a shell command.
-6. Path and line.
+4. Shell names inside quotes and PowerShell strings or `<# #>` help
+   below other hits.
+5. The target's language before the rest of its family.
+6. Files that import the name or the target's file or module
+   (`from pkg import util`, `use crate::util`, `#include "util.h"`,
+   `source lib.sh`), and the target's own file.
+7. Lines with a call form: `name(`, `name<T>(`, `::name`, `name::<`,
+   `name!`, `@name`, `<Name`, a Kotlin trailing lambda, a shell or
+   PowerShell command.
+8. Path and line.
 
-A function passed as a value still appears, lower. A `constructor`,
-`_init` or `__init__` is found by its class name. `max_callers: 0`
-returns none.
+A caller that never names the type (`var s = ...; s.flush()`) ranks with
+other same-named calls. A function passed as a value still appears,
+lower. A `constructor`, `_init` or `__init__` is found by its class
+name. `max_callers: 0` returns none. Once the list is full, the scan
+stops after 2,000 files or 64 MB and the bundle says
+`"callers_truncated": true`.
 `find_references` stays a plain whole-word search.
 
 ## Tools

@@ -157,11 +157,14 @@ def build_tools() -> list[Tool]:
              description=(
                  "Target symbol source + up to N likely callers + "
                  "imports the target uses, plus the text of its notes "
-                 "(at most 4 KiB). Callers are whole-word hits ranked "
-                 "best first: for a member, files naming its type; then "
-                 "the target's language, its family, other code, docs "
-                 "and config last; call forms (`name(`, `::name`, "
-                 "`@name`, `<Name`) before other mentions. symbol and "
+                 "(at most 4 KiB). Callers are ranked text matches, not a "
+                 "call graph, and may miss or include lines. Best first: "
+                 "code in the target's language family; for a member, "
+                 "files naming its type; files importing the name or "
+                 "the target's module; call forms (`name(`, `::name`, "
+                 "`@name`, `<Name`) before other mentions; docs and "
+                 "config last. callers_truncated means the scan budget "
+                 "ran out. symbol and "
                  "file work as in get_symbol_source."),
              inputSchema={
                  "type": "object",
