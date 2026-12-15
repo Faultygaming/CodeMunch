@@ -64,7 +64,8 @@ _BUILTIN_SKIP = [
     "id_ed25519_sk", "*_rsa", "*_dsa",
     "**/.aws/credentials", "**/.ssh/**", "secrets.yaml", "secrets.json",
     # Credential stores of common tools.
-    ".netrc", "_netrc", ".npmrc", ".yarnrc.yml", ".pypirc", ".pgpass",
+    ".netrc", "_netrc", "netrc.*", "*.netrc", ".npmrc", ".yarnrc.yml",
+    ".pypirc", ".pgpass", "pgpass.conf", ".*_history",
     ".my.cnf", ".s3cfg", ".boto", ".git-credentials", ".htpasswd",
     "htpasswd", "auth.json",
     ".dockercfg", "**/.docker/config.json", "**/.kube/**", "kubeconfig",

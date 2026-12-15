@@ -38,7 +38,7 @@ CASES = [
     ('.yarnrc', '"//registry.npmjs.org/:_authToken" "{S}"\n', 'yarnrc v1', MISS),
     ('ci/npmrc', '//registry.npmjs.org/:_authToken={S}\n', 'npmrc without dot', MASKED),
     ('rclone.conf', '[remote]\ntype = sftp\nuser = bob\npass = {S}\n', 'rclone', MASKED),
-    ('pgpass.conf', 'db.example.org:5432:*:app:{S}\n', 'pgpass windows name', MISS),
+    ('pgpass.conf', 'db.example.org:5432:*:app:{S}\n', 'pgpass windows name', MASKED),
     ('Dockerfile', 'FROM alpine\nENV DB_PASSWORD={S}\n', 'Dockerfile ENV =', MASKED),
     ('legacy/Dockerfile', 'FROM alpine\nENV DB_PASSWORD {S}\n', 'Dockerfile ENV space', MASKED),
     ('build/Dockerfile', 'FROM node\nRUN echo "//registry.npmjs.org/:_authToken={S}" > .npmrc\n', 'Dockerfile npmrc echo', MASKED),
@@ -76,7 +76,7 @@ CASES = [
     ('sentry.cfg', 'SENTRY_DSN=https://{S}@o12345.ingest.sentry.io/1\n', 'dsn userinfo no colon', MISS),
     ('azure.json', '{{"Storage": "DefaultEndpointsProtocol=https;AccountName=acct;AccountKey={S};EndpointSuffix=core.windows.net"}}\n', 'azure AccountKey', MASKED),
     ('notebook.ipynb', '{{"cells": [{{"source": ["api_key = \\"{S}\\"\\n"]}}]}}\n', 'ipynb escaped', MISS),
-    ('netrc.example', 'machine api.example.com login bob password {S}\n', 'netrc copy', MISS),
+    ('netrc.example', 'machine api.example.com login bob password {S}\n', 'netrc copy', MASKED),
     ('auth_py/client.py', 'import requests\n\ndef fetch(url):\n    return requests.get(url, auth=("bob", "{S}"))\n', 'py auth tuple', MISS),
     ('cfg_py/settings.py', 'import os\nDB_PASSWORD = os.getenv("DB_PASSWORD", "{S}")\n', 'py getenv default', MISS),
     ('db_py/conn.py', 'import psycopg2\n\ndef open_db():\n    return psycopg2.connect(host="db", password="{S}")\n', 'py kwarg', MASKED),
@@ -123,7 +123,7 @@ CASES = [
     ('env', 'DB_PASSWORD={S}\n', 'bare env file', MASKED),
     ('.flaskenv', 'SECRET_KEY={S}\n', 'flaskenv', MASKED),
     ('credentials', '[default]\naws_secret_access_key = {S}\n', 'aws creds no dir', MASKED),
-    ('history/.bash_history', 'mysql -uroot -p{S}\n', 'bash history', MISS),
+    ('history/.bash_history', 'mysql -uroot -p{S}\n', 'bash history', MASKED),
 ]
 
 

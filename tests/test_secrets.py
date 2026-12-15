@@ -30,6 +30,8 @@ SLACK = "xo" + "xb-" + "1234567890-abcdefghij"
     "secrets.toml", "secrets.ini", "secrets.env", "app.secret", "release.keystore", "upload.jks",
     "keystore.properties", "AuthKey_ABC.p8", "server.ppk", "vault.kdbx",
     "client.ovpn", "wg0.conf", "etc/wireguard/home.conf", ".my.cnf", ".s3cfg",
+    "netrc.example", "ci/deploy.netrc", "pgpass.conf", ".bash_history",
+    "logs/.psql_history",
     ".envrc", "prod.env", "config/app.env", ".env.local", "keys/private.asc",
     "backup.pgp", "htpasswd", "auth.json", "vault.kdbx", "release.keystore",
     "upload.jks", "id_ed25519_sk",
