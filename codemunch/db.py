@@ -59,6 +59,9 @@ def connect(db_path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(str(db_path))
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA busy_timeout=5000")
+    # Sorts and index builds stay in memory, not in SQLite temp files
+    # outside <repo>/.codemunch/.
+    conn.execute("PRAGMA temp_store=MEMORY")
     return conn
 
 

@@ -36,7 +36,8 @@ def _offences(tree: ast.AST):
             if _forbidden(node.module):
                 yield f"from {node.module} import"
             for alias in node.names:
-                if _forbidden(f"{node.module}.{alias.name}"):
+                if _forbidden(f"{node.module}.{alias.name}") or (
+                        node.module == "os" and alias.name in FORBIDDEN_CALLS):
                     yield f"from {node.module} import {alias.name}"
         elif (isinstance(node, ast.Attribute)
               and isinstance(node.value, ast.Name) and node.value.id == "os"
@@ -45,6 +46,12 @@ def _offences(tree: ast.AST):
         elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
               and node.func.id == "__import__"):
             yield "__import__()"
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+              and node.func.attr == "import_module" and node.args
+              and isinstance(node.args[0], ast.Constant)
+              and isinstance(node.args[0].value, str)
+              and _forbidden(node.args[0].value)):
+            yield f"import_module({node.args[0].value!r})"
 
 
 def test_no_forbidden_imports():
@@ -58,9 +65,12 @@ def test_no_forbidden_imports():
 def test_checker_sees_every_import_form():
     src = ("from subprocess import run\nimport os, socket\nimport http.client\n"
            "from urllib.request import urlopen\nos.system('x')\n"
-           "from os import path\nimport json\n")
+           "from os import path\nimport json\nfrom os import system, popen\n"
+           "importlib.import_module('socket')\nimportlib.import_module(name)\n")
     found = list(_offences(ast.parse(src)))
-    assert found == ["from subprocess import", "from subprocess import run",
+    assert sorted(found) == sorted(["from subprocess import", "from subprocess import run",
                      "import socket", "import http.client",
                      "from urllib.request import",
-                     "from urllib.request import urlopen", "os.system"]
+                     "from urllib.request import urlopen", "os.system",
+                     "from os import system", "from os import popen",
+                     "import_module('socket')"])

@@ -472,3 +472,10 @@ def test_tools_mask_leaks_and_keep_code(tmp_path, monkeypatch):
                for r in fn)
     kt = json.loads(call("get_symbol_source", symbol="src/Auth.kt::Auth"))
     assert kt["source"] == CODE_CORPUS["kotlin"].rstrip("\n")
+
+
+def test_render_masks_dict_keys():
+    # get_repo_outline keys subdirectories by name.
+    out = server.render({"tree": {GH: {"files": ["a.py"]}}})
+    assert GH not in out
+    assert "<REDACTED:token>" in out

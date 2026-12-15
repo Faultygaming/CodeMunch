@@ -184,13 +184,15 @@ def _compact(obj: Any) -> Any:
 
 
 def _redact_dict(obj: Any) -> Any:
-    """Recursively run redact() on every string in a JSON-able structure."""
+    """Recursively run redact() on every string in a JSON-able structure,
+    keys included: get_repo_outline keys directories by name."""
     if isinstance(obj, str):
         return redact(obj)
     if isinstance(obj, list):
         return [_redact_dict(x) for x in obj]
     if isinstance(obj, dict):
-        return {k: _redact_dict(v) for k, v in obj.items()}
+        return {redact(k) if isinstance(k, str) else k: _redact_dict(v)
+                for k, v in obj.items()}
     return obj
 
 
