@@ -2,6 +2,7 @@
 from __future__ import annotations
 import bisect
 import hashlib
+import posixpath
 import re
 import sqlite3
 from pathlib import Path
@@ -175,6 +176,44 @@ def _command_pattern(name: str, flags: int = 0) -> re.Pattern:
         r"(?:^|[;&|(`]|\$\(|(?<![\w-])(?:then|do|if|elif|else|while|until|"
         r"time|exec|xargs|nohup|sudo|command|!)\s|(?<![\w-])trap\s+['\"]?)"
         r"\s*" + re.escape(name) + r"(?=\s|$|[;&|)`'\"])", flags | re.M)
+
+
+# Extensions an import names a file by: `#include "util.h"`,
+# `source lib.sh`, `. ./Util.ps1`, `from "./util.js"`.
+_SOURCE_EXT = re.compile(r"\.(?:pyi?|c|cc|cpp|cxx|h|hh|hpp|hxx|inl|[cm]?[jt]sx?|"
+                         r"sh|bash|zsh|ps1|psm1|psd1|lua)$", re.I)
+# Languages whose imports name modules, not paths: `pkg.util`.
+_DOTTED_IMPORTS = frozenset({"python", "rust", "lua", "java", "kotlin"})
+_JS = frozenset({"javascript", "typescript", "tsx"})
+
+
+def _imports_file(target: str, rel: str, lang: str, module: str,
+                  symbol: str | None) -> bool:
+    """Whether an import row in rel names the target's file or module
+    (`from pkg import util`, `use crate::util`, `source lib.sh`).
+
+    Relative JS/TS paths are resolved; other rows match on the file
+    stem only, so a same-named file elsewhere also counts.
+    """
+    path = posixpath.splitext(target)[0]
+    stem = posixpath.basename(path)
+    if stem in ("__init__", "mod", "index"):
+        stem = posixpath.basename(posixpath.dirname(target))
+    if lang in _JS and module.startswith("."):
+        spec = posixpath.normpath(posixpath.join(posixpath.dirname(rel), module))
+        spec = _SOURCE_EXT.sub("", spec)
+        return spec == path or (
+            posixpath.basename(path) == "index"
+            and spec == posixpath.dirname(target))
+    last = re.split(r"[/\\]", module)[-1]
+    if lang not in _DOTTED_IMPORTS:
+        last = _SOURCE_EXT.sub("", last)
+    names = [re.split(r"::|\.", last)[-1]]
+    if symbol and symbol not in ("*", "default"):
+        names.append(symbol)
+    if lang == "powershell":
+        return stem.lower() in (n.lower() for n in names)
+    return stem in names
 
 
 def _hit_lines(pattern: re.Pattern, text: str) -> list[int]:
@@ -863,14 +902,18 @@ class Query:
         command = _command_pattern(name)
         ps_form = re.compile(command.pattern + "|" + forms[False].pattern,
                              re.M)
-        first = set(importing)
+        # Importing the name or the target's module, or sharing the
+        # target's file, beats a same-named local (a nested def, another
+        # class's method, a script's own `run`).
+        first = (set(importing) | {target["file"]}
+                 | self._module_importers(target["file"], family))
         # Scan in the order of the best key a file could reach, so a
         # budget cut drops the least likely files.
         known = owner_importing | {target["file"]} if owners else None
         order = sorted(languages, key=lambda rel: (
             languages[rel] in _DOC_LANGUAGES, tier(rel) == 2,
             known is not None and rel not in known, tier(rel),
-            rel not in first and rel != target["file"], rel))
+            rel not in first, rel))
         # Only the best `limit` lines are kept, sorted. Once the list is
         # full, a file that can't beat its last line is not redacted,
         # and past the budget the scan stops.
@@ -895,9 +938,7 @@ class Query:
                 rel in owner_importing
                 or any(p.search(text) for p in owner_words))
             is_doc = lang in _DOC_LANGUAGES
-            # Importing the name, or sharing the target's file, beats a
-            # same-named local (a nested def, another class's method).
-            near = rel in first or rel == target["file"]
+            near = rel in first
             bare = lang in _BARE_SHELL
             form = (command if bare else ps_form if lang == "powershell"
                     else forms[lang == "kotlin"])
@@ -964,6 +1005,27 @@ class Query:
             if len(out) >= limit:
                 break
         return out, truncated
+
+    def _module_importers(self, target: str, family: str | None) -> set:
+        """Files of the family that import the target's file or module."""
+        stem = posixpath.basename(posixpath.splitext(target)[0])
+        if stem in ("__init__", "mod", "index"):
+            stem = posixpath.basename(posixpath.dirname(target))
+        if not stem:
+            return set()
+        conn = self._conn()
+        try:
+            rows = conn.execute(
+                "SELECT f.path, f.language, i.module, i.symbol "
+                "FROM imports i JOIN files f ON i.file_id = f.id "
+                "WHERE i.module LIKE ? ESCAPE '\\' "
+                "OR i.symbol = ? COLLATE NOCASE",
+                (f"%{_like_escape(stem)}%", stem)).fetchall()
+        finally:
+            conn.close()
+        return {rel for rel, lang, module, symbol in rows
+                if rel != target and _FAMILIES.get(lang, lang) == family
+                and _imports_file(target, rel, lang, module, symbol)}
 
     def _definitions(self, name: str) -> dict[str, list]:
         """(start_byte, def_byte, start_line) of symbols named name, by file."""

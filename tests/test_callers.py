@@ -261,3 +261,85 @@ def test_quoted_shell_call_beats_other_languages(tmp_path):
         files[f"py/m{i}.py"] = f"class W{i}:\n    def stop(self):\n        self.cleanup()\n"
     q = _repo(tmp_path, files)
     assert _top(q, "lib/clean.sh::cleanup")[0] == ("zz/main.sh", 3)
+
+
+@pytest.mark.parametrize("rel,lang,module,symbol,expected", [
+    ("a.py", "python", "pkg", "util", True),
+    ("a.py", "python", "pkg.util", None, True),
+    ("a.py", "python", ".", "util", True),
+    ("a.py", "python", ".util", "run", True),
+    ("a.py", "python", "pkg.other", "run", False),
+    ("src/a.rs", "rust", "crate", "util", True),
+    ("src/a.rs", "rust", "crate::util", "run", True),
+    ("web/a.ts", "typescript", "../pkg/util", "run", True),
+    ("web/a.ts", "typescript", "./util", "run", False),
+    ("pkg/a.js", "javascript", "./util.js", "*", True),
+    ("a.c", "c", "util.h", None, True),
+    ("a.cpp", "cpp", "../inc/util.hpp", None, True),
+    ("a.sh", "shell", "$DIR/util.sh", None, True),
+    ("a.ps1", "powershell", "$PSScriptRoot\\lib\\Util.ps1", None, True),
+    ("a.ps1", "powershell", "./UTIL.psm1", None, True),
+    ("a.lua", "lua", "lib.util", None, True),
+])
+def test_imports_file(rel, lang, module, symbol, expected):
+    from codemunch.query import _imports_file
+    assert _imports_file("pkg/util.py", rel, lang, module, symbol) is expected
+
+
+# The real caller reaches the target through its module or file; six
+# scripts define and call their own `run`.
+@pytest.mark.parametrize("target,files,decoy,caller", [
+    ("pkg/util.py::run",
+     {"pkg/util.py": "def run(cmd):\n    return cmd\n",
+      "pkg/zz/cli.py": "from pkg import util\n\ndef main():\n    util.run('ls')\n"},
+     ("pkg/tools/t{i}.py",
+      "def run():\n    print({i})\n\nif __name__ == '__main__':\n    run()\n"),
+     ("pkg/zz/cli.py", 4)),
+    ("src/util.rs::run",
+     {"src/util.rs": "pub fn run(cmd: &str) {}\n",
+      "src/zz/cli.rs": 'use crate::util;\nfn main() {\n    util::run("ls");\n}\n'},
+     ("src/bin/t{i}.rs", "fn run() {{}}\nfn main() {{\n    run();\n}}\n"),
+     ("src/zz/cli.rs", 3)),
+    ("lib.sh::run",
+     {"lib.sh": '#!/bin/bash\nrun() {\n  "$@"\n}\n',
+      "zz/a.sh": "#!/bin/bash\nsource lib.sh\nrun deploy\n"},
+     ("a/s{i}.sh", "#!/bin/bash\nrun() {{ :; }}\nrun\n"),
+     ("zz/a.sh", 3)),
+    ("web/util.ts::run",
+     {"web/util.ts": "export function run(cmd: string) {}\n",
+      "web/zz/cli.ts": 'import * as util from "../util";\nutil.run("ls");\n'},
+     ("web/a/t{i}.ts", "function run() {{}}\nrun();\n"),
+     ("web/zz/cli.ts", 2)),
+    ("src/util.c::run",
+     {"src/util.h": "void run(const char *cmd);\n",
+      "src/util.c": '#include "util.h"\nvoid run(const char *cmd) {}\n',
+      "src/zz/cli.c": '#include "util.h"\nint main(void) { run("ls"); }\n'},
+     ("src/a/t{i}.c", "static void run(void) {{}}\nint main(void) {{ run(); }}\n"),
+     ("src/zz/cli.c", 2)),
+    ("lib/Util.ps1::Invoke-Run",
+     {"lib/Util.ps1": "function Invoke-Run {\n  param($Cmd)\n}\n",
+      "zz/a.ps1": ". $PSScriptRoot\\..\\lib\\Util.ps1\nInvoke-Run ls\n",
+      "zz/b.ps1": "Import-Module ./lib/Util.psm1\nInvoke-Run ls\n"},
+     ("a/s{i}.ps1", "function Invoke-Run {{ 1 }}\nInvoke-Run\n"),
+     ("zz/a.ps1", 2)),
+])
+def test_module_importers_rank_near(tmp_path, target, files, decoy, caller):
+    files = dict(files)
+    for i in range(6):
+        files[decoy[0].format(i=i)] = decoy[1].format(i=i)
+    q = _repo(tmp_path, files)
+    assert caller in _top(q, target)
+
+
+def test_module_call_beats_nested_locals(tmp_path):
+    files = {"pkg/util.py": "def worker():\n    return 1\n",
+             "pkg/zz/run.py": ("import threading\nfrom pkg import util\n\n"
+                               "def go():\n"
+                               "    threading.Thread(target=util.worker).start()\n"
+                               "    return util.worker()\n")}
+    for i in range(6):
+        files[f"pkg/a/m{i}.py"] = (f"def outer{i}():\n    def worker():\n"
+                                   "        return 2\n    return worker()\n")
+    q = _repo(tmp_path, files)
+    assert _top(q, "pkg/util.py::worker")[:2] == [("pkg/zz/run.py", 6),
+                                                   ("pkg/zz/run.py", 5)]
