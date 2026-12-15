@@ -22,7 +22,7 @@ MAX_NOTES = 20
 OUTLINE_MAX_FILES = 2000  # file names listed by get_repo_outline
 # Caller scan budget: once the caller list is full, stop after this many
 # files or bytes read and report the cut.
-CALLER_FILE_BUDGET = 2000
+CALLER_FILE_BUDGET = 20_000
 CALLER_BYTE_BUDGET = 64 << 20
 _DOC_KINDS = ("section", "patch")
 _CODE_SPAN = re.compile(r"`([^`\n]+)`")
