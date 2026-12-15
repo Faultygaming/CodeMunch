@@ -119,6 +119,10 @@ LEAKS = [
     (CODE, f'conn = "Password={PW};Server=db"\n', PW),
     (CODE, f's = "AccountName=a;AccountKey={PW};"\n', PW),
     (CODE, f'url = "jdbc:mysql://db/app?user=app&password={PW}"\n', PW),
+    # Dashed values that are still secrets.
+    (CONFIG, "MAILGUN_API_KEY=key-3ax6xnjp29jd6fds4gc373sg\n", "3ax6xnjp29"),
+    (CODE, 'SECRET_KEY = "abc-123-def"\n', "abc-123-def"),
+    (CONFIG, "SECRET_KEY=abc-123-def\n", "abc-123-def"),
 ]
 
 
@@ -244,6 +248,9 @@ password = ""
 return <Row key="item" password={password} type="password" />;
 const label = { password: "Enter your password", token: "Access token" };
 headers["x-api-key"] = apiKey;
+q = "password=%s" % pw
+url = f"{base}?user={user}&password={password}"
+curl "$API?user=$U&password=$P"
 """,
 }
 
@@ -276,6 +283,11 @@ MD_PATCH = [
             f"@@ -0,0 +1 @@\n+password = \"{PW}\"\n", True),
     (PATCH, "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n"
             f"@@ -0,0 +1 @@\n+token = {PW}\n", False),
+    # A language the index doesn't parse is still code by extension.
+    (PATCH, "diff --git a/main.go b/main.go\n--- a/main.go\n+++ b/main.go\n"
+            f"@@ -0,0 +1 @@\n+token = {PW}\n", False),
+    (PATCH, "diff --git a/a.py b/a.py\n--- a/a.py\n+++ /dev/null\n"
+            f"@@ -1 +0,0 @@\n-token = {PW}\n", False),
 ]
 
 
@@ -327,6 +339,11 @@ PASS="\\033[32mPASS\\033[0m"
 "forgot_password": "Forgot your password?",
 <add key="PasswordMinLength" value="12" />
 bypass: true
+MasterUserPassword: !Ref DbPassword
+password: !secret mqtt_password
+secretArn: !GetAtt Secret.Arn
+Password:
+    Use the one from the team vault, not your own.
 test-pass:
 \t@echo pass
 password: *default_pw

@@ -186,3 +186,14 @@ def test_constructors_have_their_own_kind(ctor_q):
     assert kinds["src/widget.cpp::ui.Widget.Widget"] == "constructor"
     assert kinds["src/widget.hpp::ui.Widget.Widget"] == "constructor"
     assert ctor_q.get_symbol_source("Cage.constructor")["kind"] == "constructor"
+
+
+@pytest.mark.parametrize("name,src,path,kind", [
+    ("m.rs", "mod parse {\n    pub fn parse() {}\n}\n", "parse.parse", "function"),
+    ("g.cpp", "namespace geo {\nvoid geo() {}\n}\n", "geo.geo", "function"),
+    ("w.cpp", "class W {\n    W();\n};\nW::W() {}\n", "W.W", "constructor"),
+])
+def test_constructor_kind_needs_a_class(tmp_path, name, src, path, kind):
+    from codemunch.langs import detect, extract_file
+    out = extract_file(detect(name), src.encode(), name)
+    assert {s["kind"] for s in out["symbols"] if s["path"] == path} == {kind}

@@ -271,8 +271,10 @@ class _Walker:
         # Java, C++ and PowerShell constructors share the class name, so
         # a bare class name would suffix-match them too. Their own kind
         # lets lookup rank them below the class.
-        if (kind in ("function", "method", "declaration")
-                and len(full_path) > 1 and full_path[-1] == full_path[-2]):
+        if kind in ("function", "method", "declaration") and (
+                (len(segments) > 1 and segments[-1] == segments[-2])
+                or (parent_kind in METHOD_PARENTS
+                    and self.symbols[parent]["name"] == segments[-1])):
             kind = "constructor"
 
         if place is None:

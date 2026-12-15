@@ -134,7 +134,9 @@ _LOWER_WORDS = re.compile(r"[a-z]+(?:[ _-][a-z]+)*$")
 # Names, not values: `EXTRA_SECRET = "extra.secret"`, `"x-api-key"`.
 _LOWER_NAME = re.compile(r"[a-z]+(?:[._-][a-z]+)+$")
 # A Secret's key name: `adminPasswordKey: admin-password`.
-_KEBAB = re.compile(r"[a-z]+(?:-[a-z0-9]+)+$")
+_KEBAB = re.compile(r"[a-z]+(?:-[a-z]+)+$")
+# A cache or selector key: `key: npm-cache-v1`.
+_KEBAB_NAME = re.compile(r"[a-z]+(?:-[a-z0-9]+)+$")
 # UI text that names the credential: "Enter your password".
 _LABEL = re.compile(r"(?i)\b(?:password|passphrase|secret|token|key|pin)s?\b")
 _ANSI = ("\\033[", "\\e[", "\\x1b[", "\\u001b[")
@@ -160,7 +162,7 @@ def _exempt(value: str, key: str, config: bool) -> bool:
         # A bare `key:` or `auth:` (k8s selectors, cache keys, `auth =
         # ldap`) counts only with a value that looks generated.
         if segs in (["key"], ["auth"]) and (
-                _KEBAB.match(v) or not _SECRETISH.match(v)):
+                _KEBAB_NAME.match(v) or not _SECRETISH.match(v)):
             return True
         return False
     if len(v) < 4 or _LOWER_NAME.match(v):
@@ -228,6 +230,14 @@ _CONN_PASSWORD = re.compile(
 _QUERY_PASSWORD = re.compile(
     r"(?i)(?<=[?&])((?:password|passwd|pwd)=)([^&\s\"'#;<]+)")
 _SSHPASS = re.compile(r"(?<![\w-])(sshpass[ \t]+-p[ \t]*)([^\s\"'$<][^\s\"']*)")
+
+
+def _keyed(m: re.Match) -> str:
+    """Mask group 2 after group 1 unless it is a placeholder."""
+    value = m.group(2)
+    if value.startswith("<REDACTED") or _PLACEHOLDER.match(value):
+        return m.group(0)
+    return m.group(1) + _MASK
 
 
 def _token(m: re.Match) -> str:
@@ -374,8 +384,9 @@ def _line_value(value: str) -> tuple[str, str]:
     return stripped, tail
 
 
-# YAML anchors and tags before a value: `&pw x`, `!!str x`.
-_YAML_PROPS = re.compile(r"(?:[&!][^\s]{0,100}[ \t]+){1,4}")
+# YAML anchors and core tags before a value: `&pw x`, `!!str x`. Local
+# tags (`!Ref Name`, `!secret name`) name a value kept elsewhere.
+_YAML_PROPS = re.compile(r"(?:(?:&|!!)[^\s]{0,100}[ \t]+){1,4}")
 # A mapping key or list item: the line after `password:` opens a map.
 _YAML_NODE = re.compile(r"[ \t]*(?:[-?](?:[ \t]|$)|[\"']?[\w.-]{1,100}[\"']?[ \t]*:(?:[ \t]|$))")
 
@@ -458,6 +469,7 @@ def _config_lines(text: str) -> str:
                 # "next": a YAML plain scalar, not a map. YAML indents
                 # with spaces only; a tab is a Make recipe.
                 state = None if (indent <= state[1] or "\t" in body[:indent]
+                                 or len(body.split()) != 1
                                  or _YAML_NODE.match(body)
                                  or body.lstrip().startswith("#")) else state[1]
             if state is not None and indent > state:
@@ -505,10 +517,8 @@ _SHAPES = [
       "k_test_", "sk-", "pypi-", "akia", "asia", "eyj"), _TOKEN, _token),
     (("://",), _URL_USERINFO, _url),
     (("/services/", "/webhooks/"), _WEBHOOK, r"\1<REDACTED:token>"),
-    (("password", "pwd", "accountkey"), _CONN_PASSWORD,
-     r"\1<REDACTED:credential>"),
-    (("password=", "passwd=", "pwd="), _QUERY_PASSWORD,
-     r"\1<REDACTED:credential>"),
+    (("password", "pwd", "accountkey"), _CONN_PASSWORD, _keyed),
+    (("password=", "passwd=", "pwd="), _QUERY_PASSWORD, _keyed),
     (("sshpass",), _SSHPASS, r"\1<REDACTED:credential>"),
     (("authorization",), _AUTH_HEADER, r"\1<REDACTED:auth>"),
     (("bearer",), _BEARER, r"\1<REDACTED:auth>"),
@@ -570,7 +580,7 @@ _DIFF_TARGET = re.compile(r"(?:diff --git a/\S+ b/|\+\+\+ (?:b/)?)(\S{1,4096})")
 def _target_mode(path: str) -> str:
     from codemunch.langs import detect  # langs imports this module
     lang = detect(path)
-    return mode_for(lang.name if lang is not None else None, path)
+    return mode_for(lang.name if lang is not None else "text", path)
 
 
 def _patch(text: str) -> str:
@@ -605,7 +615,7 @@ def _patch(text: str) -> str:
         flush()
         in_hunk = False
         m = _DIFF_TARGET.match(line)
-        if m is not None:
+        if m is not None and m.group(1) != "/dev/null":
             mode = _target_mode(m.group(1))
         out.append(line)
     flush()
