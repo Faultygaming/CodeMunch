@@ -228,11 +228,11 @@ def callers_repo(tmp_path):
 def test_context_bundle_callers_rank_code_first(callers_repo):
     q = callers_repo
     bundle = q.get_context_bundle("src/Player.java::Player.play", max_callers=10)
-    # Same language, then family, then other code, then docs. Definitions
-    # of other `play` methods and text without a call are left out.
+    # Files naming Player, then other code, then docs, call form first.
+    # Definitions of other `play` methods are left out.
     assert [(c["file"], c["line"]) for c in bundle["callers"]] == [
         ("src/Game.java", 3), ("app/Main.kt", 2), ("web/menu.ts", 2),
-        ("README.md", 3)]
+        ("README.md", 3), ("ci.yml", 2), ("ci.yml", 3)]
     first = q.get_context_bundle("src/Player.java::Player.play", max_callers=1)
     assert [c["file"] for c in first["callers"]] == ["src/Game.java"]
     # find_references stays a raw whole-word search.

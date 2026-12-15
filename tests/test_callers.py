@@ -1,0 +1,164 @@
+"""Caller ranking in get_context_bundle.
+
+Each case adds more decoys than the default five slots: string and type
+mentions in an earlier path of the same language, comments, docs, and
+other classes' methods of the same name. The real callers must still
+come first.
+"""
+import pytest
+
+from codemunch.indexer import Indexer
+from codemunch.query import Query
+
+
+def _repo(tmp_path, files):
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text)
+    (tmp_path / ".git").mkdir()
+    Indexer(tmp_path).reindex()
+    return Query(tmp_path)
+
+
+def _top(q, symbol, n=5):
+    bundle = q.get_context_bundle(symbol, max_callers=n)
+    return [(c["file"], c["line"]) for c in bundle["callers"]]
+
+
+def _lines(template, count=6):
+    return "".join(template.format(i=i) + "\n" for i in range(count))
+
+
+def _docs(name):
+    return "# Notes\n\n" + _lines("Step {i}: call `%s()` again." % name)
+
+
+def test_python_decorators(tmp_path):
+    q = _repo(tmp_path, {
+        "pkg/util.py": "def retry(fn):\n    return fn\n",
+        "pkg/app.py": ("from pkg import util\nfrom pkg.util import retry\n\n"
+                       "@retry\ndef a():\n    pass\n\n"
+                       "@util.retry\ndef b():\n    pass\n"),
+        "a/labels.py": _lines('LABEL_{i} = "retry"'),
+        "a/notes.py": _lines("# retry() is slow {i}"),
+        "README.md": _docs("retry"),
+    })
+    top = _top(q, "pkg/util.py::retry")
+    assert ("pkg/app.py", 4) in top and ("pkg/app.py", 8) in top
+
+
+def test_tsx_component(tmp_path):
+    q = _repo(tmp_path, {
+        "web/api.tsx": "export function UserCard(props: any) {\n  return null;\n}\n",
+        "web/app.tsx": ('import { UserCard } from "./api";\n'
+                        "export function App() {\n"
+                        '  return <div><UserCard id="1" /></div>;\n}\n'),
+        "a/names.tsx": _lines('export const k{i} = "UserCard";'),
+        "README.md": _docs("UserCard"),
+    })
+    assert ("web/app.tsx", 3) in _top(q, "web/api.tsx::UserCard")
+
+
+def test_function_values_and_nested_defs(tmp_path):
+    q = _repo(tmp_path, {
+        "pkg/util.py": "def worker():\n    pass\n",
+        "pkg/app.py": ("import threading\nfrom pkg.util import worker\n\n"
+                       "def main():\n"
+                       "    t = threading.Thread(target=worker)\n"
+                       "    jobs = list(map(worker, []))\n"),
+        # A nested def of the same name is not indexed; its def line is
+        # not a caller.
+        "pkg/other.py": "def run():\n    def worker():\n        return 1\n    return 2\n",
+        "a/notes.py": _lines("# worker() runs here {i}"),
+        "a/run.js": _lines("worker({i});"),
+        "README.md": _docs("worker"),
+    })
+    top = _top(q, "pkg/util.py::worker")
+    assert ("pkg/app.py", 5) in top and ("pkg/app.py", 6) in top
+    every = _top(q, "pkg/util.py::worker", 50)
+    assert ("pkg/other.py", 2) not in every
+    assert not any(f == "a/notes.py" for f, _ in every)
+
+
+def test_method_references_and_same_named_methods(tmp_path):
+    files = {
+        "src/com/acme/store/Store.java": (
+            "package com.acme.store;\n\npublic class Store {\n"
+            "    public void flush() { }\n}\n"),
+        "src/com/acme/store/Cache.java": (
+            "package com.acme.store;\n\npublic class Cache {\n"
+            "    private final Store store = new Store();\n"
+            "    void a() { store.flush(); }\n"
+            "    Runnable b() { return Store::flush; }\n}\n"),
+        "app/Sync.kt": ("import com.acme.store.Store\n\n"
+                        "fun syncAll(s: Store) {\n    s.flush()\n}\n"),
+        "README.md": _docs("flush"),
+    }
+    # Eight classes with their own flush(), each calling it bare.
+    for i in range(1, 9):
+        files[f"src/com/acme/buf{i}/Buf{i}.java"] = (
+            f"package com.acme.buf{i};\n\npublic class Buf{i} {{\n"
+            "    public void flush() { }\n"
+            "    void close() { flush(); }\n}\n")
+    q = _repo(tmp_path, files)
+    top = _top(q, "src/com/acme/store/Store.java::Store.flush")
+    assert top[:3] == [("src/com/acme/store/Cache.java", 5),
+                       ("src/com/acme/store/Cache.java", 6),
+                       ("app/Sync.kt", 4)]
+
+
+def test_cpp_method_reference_and_make_unique(tmp_path):
+    q = _repo(tmp_path, {
+        "src/widget.hpp": ("class Widget {\npublic:\n    Widget(int n);\n"
+                           "    void draw() const;\n};\n"),
+        "src/main.cpp": ('#include "widget.hpp"\n#include <memory>\n'
+                         "int main() {\n"
+                         "    auto p = std::make_unique<Widget>(4);\n"
+                         "    auto f = &Widget::draw;\n"
+                         "    return 0;\n}\n"),
+        "a/names.cpp": _lines('const char *k{i} = "Widget draw";'),
+        "a/shapes.cpp": _lines("struct S{i} {{ void draw(); }};"),
+        "README.md": _docs("draw"),
+    })
+    assert ("src/main.cpp", 4) in _top(q, "src/widget.hpp::Widget.Widget")
+    assert ("src/main.cpp", 5) in _top(q, "src/widget.hpp::Widget.draw")
+
+
+def test_rust_turbofish(tmp_path):
+    q = _repo(tmp_path, {
+        "src/parser.rs": "pub fn decode<T: Default>(s: &str) -> T {\n    T::default()\n}\n",
+        "src/main.rs": ("mod parser;\nuse parser::decode;\n\nfn main() {\n"
+                        '    let c = decode::<u32>("1");\n}\n'),
+        "a/names.rs": _lines('pub const K{i}: &str = "decode";'),
+        "README.md": _docs("decode"),
+    })
+    assert ("src/main.rs", 5) in _top(q, "src/parser.rs::decode")
+
+
+def test_kotlin_trailing_lambda(tmp_path):
+    q = _repo(tmp_path, {
+        "app/Retry.kt": "fun retryOnce(block: () -> Unit) { block() }\n",
+        "app/Use.kt": 'fun use() {\n    retryOnce { println("x") }\n}\n',
+        "a/Names.kt": _lines('val n{i} = "retryOnce"'),
+        "README.md": _docs("retryOnce"),
+    })
+    assert ("app/Use.kt", 2) in _top(q, "app/Retry.kt::retryOnce")
+
+
+def test_shell_callers_skip_comments_strings_and_paths(tmp_path):
+    q = _repo(tmp_path, {
+        "lib.sh": 'deploy() {\n    echo "deploying $1"\n}\n',
+        "run.sh": ("# deploy everything\nsource ./lib.sh\ndeploy prod\n"
+                   "if deploy staging; then echo ok; fi\n"
+                   "DEPLOY_DIR=/srv/deploy\ncd deploy/ || exit 1\n"
+                   'echo "deploy done"\nout="$(deploy dev)"\n'),
+    })
+    assert _top(q, "lib.sh::deploy", 20) == [
+        ("run.sh", 3), ("run.sh", 4), ("run.sh", 8)]
+
+
+@pytest.mark.parametrize("limit", [0, -5])
+def test_max_callers_zero_returns_none(tmp_path, limit):
+    q = _repo(tmp_path, {"a.py": "def f():\n    pass\n", "b.py": "f()\n"})
+    assert q.get_context_bundle("a.py::f", max_callers=limit)["callers"] == []
+    assert _top(q, "a.py::f") == [("b.py", 1)]

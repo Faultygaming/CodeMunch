@@ -157,11 +157,12 @@ def build_tools() -> list[Tool]:
              description=(
                  "Target symbol source + up to N likely callers + "
                  "imports the target uses, plus the text of its notes "
-                 "(at most 4 KiB). Callers come from the target's "
-                 "language first, then its family, other code, then docs "
-                 "and config; a function matches only as a call "
-                 "(`name(`). symbol and file work as in "
-                 "get_symbol_source."),
+                 "(at most 4 KiB). Callers are whole-word hits ranked "
+                 "best first: for a method, files naming its type; then "
+                 "the target's language, its family, other code, docs "
+                 "and config last; call forms (`name(`, `::name`, "
+                 "`@name`, `<Name`) before other mentions. symbol and "
+                 "file work as in get_symbol_source."),
              inputSchema={
                  "type": "object",
                  "properties": {
@@ -170,7 +171,8 @@ def build_tools() -> list[Tool]:
                      "file": {"type": "string"},
                      "include_callers": {"type": "boolean", "default": True},
                      "include_imports": {"type": "boolean", "default": True},
-                     "max_callers": {"type": "integer", "default": 5},
+                     "max_callers": {"type": "integer", "default": 5,
+                                     "minimum": 0},
                  },
                  "required": ["repo_path", "symbol"],
              }),

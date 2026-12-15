@@ -101,21 +101,65 @@ _DOC_LANGUAGES = frozenset({"markdown", "yaml", "toml", "patch", "text"})
 _BARE_CALLS = frozenset({"shell", "powershell", "make"})
 # Constructors called by their class name.
 _INIT_NAMES = frozenset({"constructor", "_init", "__init__"})
+# Caller lines read before ranking; files are read best tier first.
+CALLER_SCAN_MAX = 5000
+
+# Lines that are only a comment, by language.
+_HASH_COMMENT = re.compile(r"\s*#")
+_SLASH_COMMENT = re.compile(r"\s*(?://|/\*|\*(?:\s|/|$))")
+_COMMENT = {
+    **dict.fromkeys(("python", "shell", "yaml", "toml", "cmake", "make",
+                     "gdscript", "powershell"), _HASH_COMMENT),
+    **dict.fromkeys(("c", "cpp", "java", "kotlin", "javascript",
+                     "typescript", "tsx", "rust", "glsl", "qml"),
+                    _SLASH_COMMENT),
+    "lua": re.compile(r"\s*--"),
+}
+# Shell text that can't hold a call: quoted strings without `$(` or a
+# backtick, and a trailing comment.
+_SHELL_QUOTED = re.compile(r"'[^'\n]*'|\"[^\"$`\n]*\"|(?:^|\s)#.*")
 
 
-def _call_pattern(name: str, kind: str, language: str | None,
-                  signature: str | None) -> re.Pattern:
-    """Call form for a function-like symbol: `name(`, `.name(`,
-    `::name(`, `name<T>(`, Rust `name!`. Whole word otherwise."""
-    if language in _BARE_CALLS:
-        return _word(name)
-    word = r"(?<![\w$])" + re.escape(name)
-    if kind == "macro" and language == "rust":
-        return re.compile(word + r"\s*!")
-    if kind in ("function", "method", "constructor") or (
-            kind in ("macro", "declaration") and "(" in (signature or "")):
-        return re.compile(word + r"\s*(?:<[^<>()\n]{0,80}>\s*)?\(")
-    return _word(name)
+def _def_pattern(name: str, shell: bool) -> re.Pattern:
+    """A definition by keyword, for defs the index doesn't hold (a
+    function nested in another): `def`, `fn`, `fun`, `func`,
+    `function`, `sub`, and in shell `name()`."""
+    n = re.escape(name)
+    pattern = (r"(?<![\w$])(?:def|fn|fun|func|function|sub)\s+\*?\s*"
+               r"(?:<[^<>\n]*>\s*)?(?:[\w.:]+[.:])?" + n + r"(?![\w$])")
+    if shell:
+        pattern += r"|^\s*" + n + r"\s*\(\s*\)\s*\{?\s*$"
+    return re.compile(pattern)
+
+
+def _form_pattern(name: str, kotlin: bool) -> re.Pattern:
+    """Call forms: `name(`, `.name(`, `name<T>(` with one level of
+    nested `<>`, `::name`, `name::<`, `name!`, `@name`, `<Name`, and
+    Kotlin's trailing lambda `name {`."""
+    n = re.escape(name)
+    word = r"(?<![\w$])" + n
+    forms = [
+        word + r"\s*(?:<(?:[^<>()\n]|<[^<>()\n]*>){0,80}>\s*)?\(",
+        r"::\s*" + n + r"(?![\w$])", word + r"::<", word + r"!",
+        r"@(?:[\w.]+\.)?" + n + r"(?![\w$])", r"<" + n + r"(?![\w$])"]
+    if kotlin:
+        forms.append(word + r"\s*\{")
+    return re.compile("|".join(forms))
+
+
+def _command_pattern(name: str) -> re.Pattern:
+    """Shell call form: the name in command position."""
+    return re.compile(
+        r"(?:^|[;&|(`]|\$\(|(?<![\w-])(?:then|do|if|elif|else|while|until|"
+        r"time|exec|!)\s)\s*" + re.escape(name) + r"(?=\s|$|[;&|)`])")
+
+
+def _bare_hit(name: str, line: str) -> bool:
+    """A shell-like line names `name` outside strings, comments, paths
+    and assignments."""
+    text = _SHELL_QUOTED.sub(" ", line)
+    pat = re.compile(r"(?<![\w/$=.-])" + re.escape(name) + r"(?![\w/=.-])")
+    return pat.search(text) is not None
 
 
 class Query:
@@ -713,12 +757,17 @@ class Query:
     def _callers(self, target: dict, limit: int) -> list[dict]:
         """Likely call sites of target, best first.
 
-        Files are ranked: the target's language, its family (Java and
-        Kotlin, C and C++, TS and JS), other code, then docs, config and
-        unparsed text. A function-like target matches only its call
-        form. Lines inside the target and lines that define a symbol of
-        the same name are skipped.
+        Candidates are whole-word hits of the name, without the target
+        itself, lines that define a symbol of that name, and comment-only
+        lines. Shell-like files also drop hits in strings, paths and
+        assignments. Rank: docs and config last; for a method, files
+        that name its type (or define it) first; then the target's
+        language, its family (Java and Kotlin, C and C++, TS and JS) and
+        other code; then lines with a call form; then path and line.
         """
+        limit = min(int(limit), HARD_LIMIT)
+        if limit <= 0:
+            return []
         conn = self._conn()
         try:
             row = conn.execute("SELECT language FROM files WHERE path = ?",
@@ -728,11 +777,16 @@ class Query:
         language = row[0] if row else None
         name = target["name"]
         path = target["id"].split("::", 1)[-1].rsplit("#", 1)[0].split(".")
-        if name in _INIT_NAMES and len(path) > 1:
+        is_init = name in _INIT_NAMES and len(path) > 1
+        if is_init:
             name = path[-2]  # `new Parser(`, `Parser(`
-        pattern = _call_pattern(name, target["kind"], language,
-                                target.get("signature"))
+        # The type a method belongs to. A constructor is found by that
+        # name already, so every hit names it.
+        owner = None
+        if target["kind"] == "method" and len(path) > 1:
+            owner = path[-2]
         importing, languages = self._files_for(name)
+        owner_importing = set(self._files_for(owner)[0]) if owner else set()
         family = _FAMILIES.get(language, language)
 
         def tier(rel):
@@ -741,26 +795,78 @@ class Query:
                 return 0
             if _FAMILIES.get(lang, lang) == family:
                 return 1
-            return 3 if lang in _DOC_LANGUAGES else 2
+            return 2
 
-        first = set(importing)
-        order = sorted(languages, key=lambda rel: (tier(rel), rel not in first, rel))
+        word = _word(name)
+        owner_word = _word(owner) if owner else None
         defs = self._definitions(name)
-        def_lines: dict[str, set] = {}
-
-        def skip(rel, line, data):
-            if (rel == target["file"]
-                    and target["start_line"] <= line <= target["end_line"]):
-                return True
-            if rel not in defs:
-                return False
-            if rel not in def_lines:
-                def_lines[rel] = {start_line + data.count(b"\n", start, at)
-                                  for start, at, start_line in defs[rel]}
-            return line in def_lines[rel]
-
-        limit = min(max(int(limit), 1), HARD_LIMIT)
-        return self._scan(pattern, order, languages, limit, skip)
+        def_pats = {False: _def_pattern(name, False),
+                    True: _def_pattern(name, True)}
+        forms = {False: _form_pattern(name, False),
+                 True: _form_pattern(name, True)}
+        command = _command_pattern(name)
+        first = set(importing)
+        order = sorted(languages, key=lambda rel: (
+            languages[rel] in _DOC_LANGUAGES, tier(rel), rel not in first, rel))
+        found: list[tuple] = []
+        for rel in order:
+            if len(found) >= CALLER_SCAN_MAX:
+                break
+            data = self.indexer.read_checked(rel)
+            if data is None:
+                continue
+            text = data.decode("utf-8", errors="replace")
+            if not word.search(text):
+                continue
+            lang = languages.get(rel)
+            # Matching the redacted text means a caller list can't
+            # confirm a masked value; redaction keeps every newline.
+            lines = redact(text, mode_for(lang, rel)).splitlines()
+            def_lines = {start_line + data.count(b"\n", start, at)
+                         for start, at, start_line in defs.get(rel, ())}
+            evidence = owner is None or rel == target["file"] or (
+                rel in owner_importing or bool(owner_word.search(text)))
+            is_doc = lang in _DOC_LANGUAGES
+            comment = _COMMENT.get(lang)
+            bare = lang in _BARE_CALLS
+            form = command if bare else forms[lang == "kotlin"]
+            for n, line in enumerate(lines, 1):
+                if not word.search(line) or n in def_lines:
+                    continue
+                if (rel == target["file"]
+                        and target["start_line"] <= n <= target["end_line"]):
+                    continue
+                if comment is not None and comment.match(line):
+                    continue
+                if not is_doc and def_pats[bare].search(line):
+                    continue
+                if bare and not _bare_hit(name, line):
+                    continue
+                key = (is_doc, not evidence, tier(rel),
+                       form.search(line) is None, rel, n)
+                found.append((key, line))
+        found.sort(key=lambda item: item[0])
+        out: list[dict] = []
+        states: dict[str, list | None] = {}
+        for key, line in found:
+            rel, n = key[-2], key[-1]
+            if rel not in states:
+                # Spans come from the index; refresh a changed file
+                # first so `in` names the symbol around the line now.
+                state = self._refresh_if_changed(rel)
+                states[rel] = (None if state == "gone" else
+                               [] if state == "too_big" else self._spans(rel))
+            spans = states[rel]
+            if spans is None:
+                continue
+            ref = {"file": rel, "line": n, "snippet": line.strip()[:200]}
+            inner = self._innermost(spans, n)
+            if inner is not None:
+                ref["in"] = inner
+            out.append(ref)
+            if len(out) >= limit:
+                break
+        return out
 
     def _definitions(self, name: str) -> dict[str, list]:
         """(start_byte, def_byte, start_line) of symbols named name, by file."""
