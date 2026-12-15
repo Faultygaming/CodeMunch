@@ -95,7 +95,7 @@ def build_tools() -> list[Tool]:
              }),
         Tool(name="get_symbol_source",
              description=(
-                 "Exact source of one symbol. " + _IDS + " If the file "
+                 "Source of one symbol, secrets masked. " + _IDS + " If the file "
                  "changed since indexing, it is re-indexed first and the "
                  "result has refreshed: true; a deleted file gives "
                  "gone: true. include_decorators: false starts at the "

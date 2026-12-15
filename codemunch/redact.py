@@ -1,14 +1,19 @@
-"""Secret redaction for tool responses.
+"""Secret redaction for tool responses: a best-effort second layer
+behind the skip list. It masks common credential shapes and misses
+others.
 
-Two modes, picked by file type (`mode_for`):
+Modes, picked by file type (`mode_for`):
 
 - `config` (.env, YAML, TOML, INI, properties, JSON, Make, shell, other
   plain text): any value assigned to a credential key is masked, quoted
   or not.
 - `code` (source files): only a quoted literal assigned to a credential
   key is masked, so `tokens: Vec<Token>` and signatures stay as written.
+- `markdown`: code mode, plus config mode for fences tagged as shell or
+  config files and for inline `KEY=value` spans.
+- `patch`: each hunk in the mode of the file it changes.
 
-Both modes mask secret-shaped values whatever the key: private key
+All modes mask secret-shaped values whatever the key: private key
 blocks, provider tokens, `user:pass@` in URLs, Authorization headers.
 
 Every pattern runs in linear time: matches start only at the start of a

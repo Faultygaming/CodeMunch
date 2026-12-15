@@ -22,7 +22,7 @@ deliberately omitted.
 
 ## Status
 
-- 593 tests; symlink and FIFO tests skip where the OS lacks them
+- 797 tests; symlink and FIFO tests skip where the OS lacks them
 - Benchmark suite under `bench/` runs against a target repo and reports
   bytes-saved vs full-file baseline (see [Benchmark](#benchmark))
 - Source grep + runtime socket tripwire both confirm zero egress
@@ -156,20 +156,24 @@ with the same path in that file: Rust `#[cfg]` twins, Java overloads,
 name; `::` reads as `.`. When more than one symbol matches, the result is
 `{"ambiguous": true, "count": N, "matches": [...]}` with up to 20 ids to
 retry. Pass `file` to narrow the search. Outside an exact id, a code
-symbol wins over a Markdown section or patch with the same name.
+symbol wins over a Markdown section or patch with the same name, a
+symbol whose path is the text wins over longer paths, and a class wins
+over its constructors (kind `constructor`).
 
 ### Notes
 
 Maintainer notes in Markdown attach to code by heading. For a class,
 struct, enum, interface, trait, impl, object or record, `get_symbol_source`
 adds `notes`: the ids of sections whose heading text (markup stripped)
-equals the symbol's name. For a method, `notes` holds the lines of its
-parent's sections that mention the method in backticks, as
+equals the symbol's name. For a method, constructor or member
+declaration, `notes` holds the lines of its class's sections that
+mention it in backticks, as
 `{"id", "line", "text"}`. `get_context_bundle` adds the note text, cut at
 4 KiB (`notes_truncated: true` when cut).
 
-If a file changed since indexing, the query re-indexes it and says
-`"refreshed": true`; a deleted file gives `"gone": true`. Results are compact
+If a file changed since indexing, `get_symbol_source` and
+`get_context_bundle` re-index it and say `"refreshed": true`; a deleted
+file gives `"gone": true`. `search_symbols` reads the index as it is. Results are compact
 JSON without null fields.
 
 ## Tools
@@ -179,7 +183,7 @@ JSON without null fields.
 | `index_folder` | (Re)index a repo (incremental by default) |
 | `index_status` | Inspect file/symbol counts and last-index time |
 | `search_symbols` | Find symbols by case-insensitive substring; filter by kind, language, path prefix |
-| `get_symbol_source` | Exact source bytes for one symbol; re-indexes a changed file |
+| `get_symbol_source` | Source of one symbol (secrets masked); re-indexes a changed file |
 | `get_file_outline` | Symbols + imports for one file (no bodies) |
 | `get_repo_outline` | Nested tree + aggregate counts |
 | `find_references` | Whole-word matches in every indexed text file; filter by language, path prefix |
