@@ -88,6 +88,24 @@ allowed paths. A query on a repo without an index builds it first.
 a git worktree has) unless you pass `allow_non_repo: true`, so a stray call
 can't index a home folder.
 
+## Keeping the index current
+
+Lookups re-index a file that changed, but new files appear only after
+`index_folder`. For hooks, `codemunch-reindex PATH` (or
+`python -m codemunch.reindex PATH`) refreshes the index of the nearest
+repository at or above `PATH` incrementally. It only touches a
+repository that already has `.codemunch/index.db`, and it exits with 3
+when there is none. A Claude Code `PostToolUse` hook on
+`Write|Edit|MultiEdit|NotebookEdit|Bash` can run it in the background:
+
+```bash
+#!/usr/bin/env bash
+target=$(jq -r '.tool_input.file_path // .tool_input.notebook_path // .cwd // empty')
+[ -n "$target" ] || exit 0
+setsid /absolute/path/to/CodeMunch/.venv/bin/python -m codemunch.reindex --quiet "$target" \
+  </dev/null >/dev/null 2>&1 &
+```
+
 ## What gets indexed
 
 The walker skips `.git`, `.hg`, `.svn`, `.codemunch`, `node_modules`,
