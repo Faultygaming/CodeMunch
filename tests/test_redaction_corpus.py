@@ -488,7 +488,7 @@ def test_tools_mask_leaks_and_keep_code(tmp_path, monkeypatch):
     }
     for rel, text in files.items():
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / rel).write_text(text)
+        (tmp_path / rel).write_text(text, newline="\n")
     monkeypatch.setattr(server, "_GUARD", PathGuard([tmp_path]))
 
     def call(tool, **args):

@@ -88,7 +88,7 @@ def test_markdown_duplicate_headings(tmp_path):
 
 def test_heading_with_double_colon_resolves_by_id(tmp_path):
     (tmp_path / ".git").mkdir()
-    (tmp_path / "api.md").write_text("# Use Lamp::on\n\nx\n")
+    (tmp_path / "api.md").write_text("# Use Lamp::on\n\nx\n", newline="\n")
     q = Query(tmp_path)
     sid = q.get_file_outline("api.md")["symbols"][0]["id"]
     assert sid == "api.md::Use Lamp::on"
